@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import {
@@ -19,7 +20,7 @@ const { NodeApiError, NodeOperationError } = require('n8n-workflow');
 
 import { Atto } from '../dist/nodes/Atto/Atto.node.js';
 import { AttoTrigger } from '../dist/nodes/AttoTrigger/AttoTrigger.node.js';
-import { executeAttoOperation } from '../dist/nodes/Atto/operations.js';
+import { attoHttpStreamRequest, attoStreamRequest, executeAttoOperation } from '../dist/nodes/Atto/operations.js';
 import {
 	addressFromPublicKey,
 	blockHash,
@@ -225,6 +226,71 @@ test('a finite read stops at its deadline and keeps entries collected so far', a
 	}, { nodeUrl: 'http://localhost' });
 	assert.equal(streamSignal.aborted, true);
 	assert.deepEqual(result.map((item) => item.height), ['1']);
+});
+
+const receivableMinimumCases = [
+	{ label: 'numeric raw', minAmount: 7, minAmountUnit: 'RAW', expected: '7' },
+	{ label: 'numeric ATTO', minAmount: 0.125, minAmountUnit: 'ATTO', expected: '125000000' },
+	{ label: 'exact raw text', minAmount: '9007199254740993', minAmountUnit: 'RAW', expected: '9007199254740993' },
+	{ label: 'blank', minAmount: '', expected: '0' },
+	{ label: 'whitespace', minAmount: '  ', expected: '0' },
+	{ label: 'zero as raw number', minAmount: 0, minAmountUnit: 'RAW' },
+	{ label: 'zero as ATTO number', minAmount: 0, minAmountUnit: 'ATTO' },
+	{ label: 'zero as raw text', minAmount: '0', minAmountUnit: 'RAW' },
+	{ label: 'zero as ATTO text', minAmount: '0.000000000', minAmountUnit: 'ATTO' },
+];
+
+test('Get Receivables applies numeric minimums without treating explicit zero as blank', async () => {
+	const address = addressFromPublicKey('11'.repeat(32)).value;
+	const node = new Atto();
+	for (const { label, expected, ...minimum } of [
+		...receivableMinimumCases,
+		{ label: 'omitted (node default)', expected: '1' },
+	]) {
+		const requests = [];
+		const params = {
+			resource: 'receivable', operation: 'getReceivables', addressSource: 'manual', addresses: address, ...minimum,
+		};
+		const context = {
+			getInputData: () => [{ json: {} }],
+			getCredentials: async () => ({ nodeUrl: 'http://localhost' }),
+			getNodeParameter: (name, _itemIndex, fallbackValue) => params[name] ?? fallbackValue,
+			getNode: () => ({ name: 'Atto', type: '@attocash/n8n-nodes-atto.atto', typeVersion: 1, parameters: params }),
+			continueOnFail: () => false,
+			helpers: {
+				httpRequest: async ({ url }) => {
+					requests.push(new URL(url).searchParams.get('minAmount'));
+					return Readable.from([]);
+				},
+			},
+		};
+		if (expected === undefined) {
+			await assert.rejects(() => node.execute.call(context), /Minimum Amount must be a positive Atto amount/, label);
+			assert.deepEqual(requests, [], label);
+		} else {
+			await node.execute.call(context);
+			assert.deepEqual(requests, [expected], label);
+		}
+	}
+});
+
+test('receivable trigger routes apply numeric minimums without treating explicit zero as blank', async () => {
+	const address = addressFromPublicKey('11'.repeat(32)).value;
+	const otherAddress = addressFromPublicKey('22'.repeat(32)).value;
+	for (const [addresses, method] of [[address, 'GET'], [`${address}\n${otherAddress}`, 'POST']]) {
+		for (const { label, expected, ...minimum } of receivableMinimumCases) {
+			const read = () => attoStreamRequest('receivable', {
+				addressSource: 'manual', addresses, ...minimum,
+			}, { nodeUrl: 'http://localhost' });
+			if (expected === undefined) {
+				await assert.rejects(read, /Minimum Amount must be a positive Atto amount/, label);
+			} else {
+				const request = attoHttpStreamRequest(await read());
+				assert.equal(request.method, method, label);
+				assert.equal(new URL(request.path, 'http://localhost').searchParams.get('minAmount'), expected, label);
+			}
+		}
+	}
 });
 
 test('keeps field-specific amount and send validation around Commons', () => {
