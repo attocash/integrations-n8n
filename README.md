@@ -55,18 +55,13 @@ Restart n8n if the nodes do not appear in the node picker. The [n8n community-no
 
 ## Quick start
 
-1. Create an **Atto API** credential.
-2. Set the Node Base URL for the Atto HTTP API.
-3. Add an **Atto** or **Atto Trigger** node to a workflow.
-4. Choose a resource and operation, then run the node.
+Start with a read so you can check that the node is installed and can reach the Atto API without setting up a wallet.
 
-Read operations and triggers use the Node Base URL. Sending, receiving, and changing representatives also require the Worker Base URL and wallet material.
+1. Download [`examples/read-account.json`](./examples/read-account.json). On the n8n canvas, open the workflow menu and select **Import from File**.
+2. In **Read Atto Account**, create an **Atto API** credential with `https://gatekeeper.live.application.atto.cash` as the **Node Base URL**. Leave **API Key** and **Wallet Secret** blank for this public lookup.
+3. Execute the workflow. It reads the prefilled public Atto Genesis address. Expect one item with `found: true`, `balance`, `representativeAddress`, `height`, and `frontier`. A valid address that hasn't been opened returns `found: false`.
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/attocash/integrations-n8n/main/docs/images/receivable-workflow.png" alt="An n8n workflow that receives an Atto receivable" width="900">
-</p>
-
-The example above starts when a receivable appears and passes it to **Receivable > Receive**. Import [`examples/incoming-to-receive.json`](./examples/incoming-to-receive.json) to use the same layout.
+This workflow only reads an account. It doesn't use the **Worker Base URL**, sign anything, or publish a transaction. Sending, receiving, and changing representatives also require a worker and wallet material.
 
 ## Credentials
 
@@ -118,12 +113,19 @@ Triggers use Atto's NDJSON endpoints. When a stream closes or fails, the node re
 
 The [`examples`](./examples) directory contains importable workflows:
 
+- [`read-account.json`](./examples/read-account.json) reads a public account without wallet material.
 - [`send-transaction.json`](./examples/send-transaction.json) sends Atto from a manual trigger.
 - [`incoming-to-receive.json`](./examples/incoming-to-receive.json) receives an incoming receivable.
 - [`ping-pong-receivable.json`](./examples/ping-pong-receivable.json) receives a payment and sends the same raw amount back.
 - [`receivable-trigger.json`](./examples/receivable-trigger.json) starts a workflow when a receivable appears.
 
 Attach your **Atto API** credential after importing a workflow. Replace placeholder addresses before running a transaction operation.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/attocash/integrations-n8n/main/docs/images/receivable-workflow.png" alt="An n8n workflow that receives an Atto receivable" width="900">
+</p>
+
+The screenshot shows `incoming-to-receive.json`: the trigger passes a receivable to **Receivable > Receive**, which signs and publishes a transaction.
 
 ## Security
 

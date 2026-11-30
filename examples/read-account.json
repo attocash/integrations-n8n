@@ -1,0 +1,38 @@
+{
+  "name": "Atto Read Account",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [260, 260]
+    },
+    {
+      "parameters": {
+        "resource": "account",
+        "operation": "getAccount",
+        "address": "atto://adcvvasbd2duys5y4ekgrd3gw2og3vvhrnvrvwoki2yko6xmc3ere2apkx7wo"
+      },
+      "id": "atto-read-account",
+      "name": "Read Atto Account",
+      "type": "@attocash/n8n-nodes-atto.atto",
+      "typeVersion": 1,
+      "position": [520, 260]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Read Atto Account",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
