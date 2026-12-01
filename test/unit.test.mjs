@@ -293,6 +293,47 @@ test('receivable trigger routes apply numeric minimums without treating explicit
 	}
 });
 
+test('preserves numeric height expressions and exact text heights in reads and triggers', async () => {
+	const address = addressFromPublicKey('11'.repeat(32)).value;
+	const otherAddress = addressFromPublicKey('22'.repeat(32)).value;
+	const credentials = { nodeUrl: 'http://localhost' };
+	const toHeight = '18446744073709551615';
+	const parameters = { queryMode: 'manual', addresses: address, fromHeight: 7, toHeight };
+	const requests = [];
+	const context = { helpers: { httpRequest: async (request) => {
+		requests.push(request);
+		return Readable.from([]);
+	} } };
+
+	await executeAttoOperation(context, 'getTransactions', parameters, credentials);
+	assert.equal(new URL(requests[0].url).searchParams.get('fromHeight'), '7');
+	assert.equal(new URL(requests[0].url).searchParams.get('toHeight'), toHeight);
+
+	const multiAddress = { ...parameters, addresses: `${address}\n${otherAddress}`, fromHeight: toHeight };
+	await executeAttoOperation(context, 'getAccountEntries', multiAddress, credentials);
+	const range = { fromHeight: toHeight, toHeight };
+	const search = [address, otherAddress].map((address) => ({ address, ...range }));
+	assert.deepEqual(JSON.parse(requests[1].body), { search });
+	const trigger = await attoStreamRequest('accountEntry', multiAddress, credentials);
+	assert.deepEqual(attoHttpStreamRequest(trigger).body, { search });
+});
+
+test('rejects invalid address stream heights before opening a read or a trigger', async () => {
+	const address = addressFromPublicKey('11'.repeat(32)).value;
+	const credentials = { nodeUrl: 'http://localhost' };
+	const context = { helpers: { httpRequest: async () => assert.fail('Unexpected HTTP request') } };
+	for (const [heights, message] of [
+		[{ fromHeight: 0 }, /From Height/],
+		[{ fromHeight: Number.MAX_SAFE_INTEGER + 1 }, /From Height/],
+		[{ toHeight: '18446744073709551616' }, /To Height/],
+		[{ fromHeight: '9007199254740993', toHeight: '9007199254740992' }, /To Height.*From Height/],
+	]) {
+		const parameters = { queryMode: 'manual', addresses: address, ...heights };
+		await assert.rejects(() => executeAttoOperation(context, 'getTransactions', parameters, credentials), message);
+		await assert.rejects(() => attoStreamRequest('accountEntry', parameters, credentials), message);
+	}
+});
+
 test('keeps field-specific amount and send validation around Commons', () => {
 	const account = {
 		publicKey: '9979705D9F9588F46667697329947688E5FFC4DF36F5D0C6A4E29D023E7BF2CE',

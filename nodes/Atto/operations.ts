@@ -72,6 +72,7 @@ const DEFAULT_STREAM_TIMEOUT_MS = 5000;
 const DEFAULT_PUBLISH_TIMEOUT_MS = 60000;
 const INITIAL_RECONNECT_DELAY_MS = 1000;
 const MAX_RECONNECT_DELAY_MS = 30000;
+const MAX_ACCOUNT_HEIGHT = (1n << 64n) - 1n;
 
 export type AttoStreamRuntime = {
 	open(
@@ -135,9 +136,14 @@ function positiveInteger(value: unknown, fieldName: string): number {
 }
 
 function positiveHeight(value: unknown, fieldName: string): string | undefined {
-	const valueText = optionalText(value);
-	if (!valueText) return undefined;
-	if (!/^\d+$/.test(valueText) || BigInt(valueText) < 1n) throw new Error(`${fieldName} must be a positive integer`);
+	if (value == null || (typeof value === 'string' && !value.trim())) return undefined;
+	if (typeof value === 'number' && !Number.isSafeInteger(value)) {
+		throw new Error(`${fieldName} must be an exact integer. Enter large heights as text.`);
+	}
+	const valueText = typeof value === 'number' ? String(value) : text(value);
+	if (!/^\d{1,20}$/.test(valueText) || BigInt(valueText) < 1n || BigInt(valueText) > MAX_ACCOUNT_HEIGHT) {
+		throw new Error(`${fieldName} must be an integer from 1 to ${MAX_ACCOUNT_HEIGHT}`);
+	}
 	return valueText;
 }
 
@@ -400,15 +406,22 @@ function readTimeoutMs(parameters: AttoParameters): number {
 	return positiveInteger(parameters.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS, 'Timeout');
 }
 
-function heightQuery(parameters: AttoParameters): string {
+function heightRange(parameters: AttoParameters): { fromHeight: string; toHeight?: string } {
 	const fromHeight = positiveHeight(parameters.fromHeight, 'From Height') ?? '1';
 	const toHeight = positiveHeight(parameters.toHeight, 'To Height');
+	if (toHeight !== undefined && BigInt(toHeight) < BigInt(fromHeight)) {
+		throw new Error('To Height must be greater than or equal to From Height');
+	}
+	return { fromHeight, toHeight };
+}
+
+function heightQuery(parameters: AttoParameters): string {
+	const { fromHeight, toHeight } = heightRange(parameters);
 	return `fromHeight=${encodeURIComponent(fromHeight)}${toHeight ? `&toHeight=${encodeURIComponent(toHeight)}` : ''}`;
 }
 
 function heightSearch(addresses: AttoAddress[], parameters: AttoParameters): IDataObject {
-	const fromHeight = positiveHeight(parameters.fromHeight, 'From Height') ?? '1';
-	const toHeight = positiveHeight(parameters.toHeight, 'To Height');
+	const { fromHeight, toHeight } = heightRange(parameters);
 	return {
 		search: addresses.map((address) => ({
 			address: address.value,
@@ -742,11 +755,7 @@ export async function attoStreamRequest(
 
 	const request = addressStreamRoute(event, await addressesForQuery(parameters, value));
 	if (request.route === 'all') return request;
-	return {
-		...request,
-		fromHeight: positiveHeight(parameters.fromHeight, 'From Height') ?? '1',
-		toHeight: positiveHeight(parameters.toHeight, 'To Height'),
-	};
+	return { ...request, ...heightRange(parameters) };
 }
 
 function requiredStreamAddresses(request: AttoStreamRequest): AttoAddress[] {
