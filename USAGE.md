@@ -43,7 +43,7 @@ The source address is derived from the wallet secret and key index. The node sig
 
 Use **Receivable > Receive** with a signing wallet, Node Base URL, and Worker Base URL after an **Atto Trigger** receivable event or **Receivable > Get** node. The receiving address is derived from the wallet secret and key index. The node publishes the receive and returns the transaction hash, amount, and the receiving account's representative address.
 
-**Representative Address** applies when the receive opens an account. Leave it empty to use the receiving address itself. An open account keeps its current representative. Use **Representative > Change** to update it.
+**Representative Address** sets the representative when the receive opens an account. Leave it empty to use the receiving address itself. The node validates any supplied address before receiving. Leave the field blank for an open account, which keeps its current representative. Use **Representative > Change** to update it.
 
 ## Representative: Change
 
