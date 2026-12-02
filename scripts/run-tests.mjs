@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 
 const testFiles = [
+	'test/amount-expressions.test.mjs',
 	'test/integration.test.mjs',
 	'test/smoke.test.mjs',
 	'test/trigger.test.mjs',

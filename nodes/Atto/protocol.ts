@@ -207,12 +207,22 @@ export function parseHash(value: unknown): string {
 }
 
 export function parseAmount(value: unknown, unit: unknown, fieldName: string): CommonsAmount {
-	const normalized = typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
+	let normalized = typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
 	if (!normalized) throw new Error(`${fieldName} is required`);
-	const amount = CommonsAmount.from(
-		String(unit).toUpperCase() === 'RAW' ? AttoUnit.RAW : AttoUnit.ATTO,
-		normalized,
-	);
+	const amountUnit = String(unit).toUpperCase() === 'RAW' ? AttoUnit.RAW : AttoUnit.ATTO;
+	if (typeof value === 'number') {
+		if (amountUnit === AttoUnit.RAW && Number.isInteger(value) && !Number.isSafeInteger(value)) {
+			throw new Error(`${fieldName} must be a safe integer in raw units. Enter large amounts as text.`);
+		}
+		// JavaScript uses scientific notation for small expression results. Move
+		// the decimal point in the text so Commons still checks every digit.
+		const smallDecimal = amountUnit === AttoUnit.ATTO && /^(\d)(?:\.(\d+))?e-(\d+)$/.exec(normalized);
+		if (smallDecimal) {
+			const [, whole, fraction = '', exponent] = smallDecimal;
+			normalized = `0.${'0'.repeat(Number(exponent) - 1)}${whole}${fraction}`;
+		}
+	}
+	const amount = CommonsAmount.from(amountUnit, normalized);
 	if (amount.toString() === '0') throw new Error(`${fieldName} must be a positive Atto amount`);
 	return amount;
 }
