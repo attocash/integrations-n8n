@@ -172,6 +172,55 @@ test('returns the stable account output without a raw-output option', async () =
 	assert.equal('serverMetadata' in result, false);
 });
 
+test('a receive reports the representative that is actually in effect', async () => {
+	const privateKey = AttoPrivateKey.Companion.generate();
+	const publicKey = (await toPublicKey(privateKey)).toString();
+	const oldRepresentative = addressFromPublicKey('11'.repeat(32));
+	const newRepresentative = addressFromPublicKey('22'.repeat(32));
+	const timestamp = 1705517157478;
+	const account = {
+		publicKey, network: 'LOCAL', version: 0, algorithm: 'V1', height: '2', balance: '1200',
+		lastTransactionHash: 'AA'.repeat(32), lastTransactionTimestamp: timestamp,
+		representativeAlgorithm: 'V1', representativePublicKey: oldRepresentative.publicKey,
+	};
+	const receivable = {
+		hash: 'BB'.repeat(32), network: 'LOCAL', version: 0, algorithm: 'V1',
+		publicKey: newRepresentative.publicKey, timestamp, receiverAlgorithm: 'V1',
+		receiverPublicKey: publicKey, amount: '100',
+	};
+	const credentials = { nodeUrl: 'http://node.invalid', workerUrl: 'http://worker.invalid' };
+	const cases = [
+		{ opened: true, input: '', expected: oldRepresentative.value, blockType: 'RECEIVE' },
+		{ opened: true, input: newRepresentative.value, expected: oldRepresentative.value, blockType: 'RECEIVE' },
+		{ opened: false, input: newRepresentative.value, expected: newRepresentative.value, blockType: 'OPEN' },
+		{ opened: false, input: '', expected: addressFromPublicKey(publicKey).value, blockType: 'OPEN' },
+	];
+	for (const { opened, input, expected, blockType } of cases) {
+		const context = {
+			helpers: {
+				async httpRequest({ url, body }) {
+					const { pathname } = new URL(url);
+					if (pathname === `/accounts/${publicKey}`) {
+						return opened ? { body: JSON.stringify(account) } : { statusCode: 404 };
+					}
+					if (pathname.startsWith('/instants/')) return '{"differenceMillis":0}';
+					if (pathname === '/works') return JSON.stringify({ work: '00'.repeat(8) });
+					if (pathname === '/transactions/stream') {
+						assert.equal(JSON.parse(body).block.type, blockType);
+						return Readable.from([`${body}\n`]);
+					}
+					throw new Error(`Unexpected request path: ${pathname}`);
+				},
+			},
+		};
+		const result = await executeAttoOperation(context, 'receivePending', {
+			secretSource: 'node', walletSecretType: 'privateKey', walletSecret: toHex(privateKey.value),
+			representativeAddress: input, inputItem: { receivable },
+		}, credentials);
+		assert.equal(result.representativeAddress, expected);
+	}
+});
+
 test('transaction hash lookups pass the configured timeout to n8n', async () => {
 	const hash = 'AB'.repeat(32);
 	const publicKey = '11'.repeat(32);

@@ -682,7 +682,7 @@ export async function executeAttoOperation(
 		return {
 			...transactionOutput(transaction, 'received'),
 			address: derived.value,
-			representativeAddress: representative.value,
+			representativeAddress: account ? accountOutput(account).representativeAddress : representative.value,
 			amount: amountOutput(receivable.amount),
 		};
 	}
