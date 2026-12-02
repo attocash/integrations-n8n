@@ -642,13 +642,6 @@ export class Atto implements INodeType {
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		const items = this.getInputData();
 		const returnData: INodeExecutionData[] = [];
-		let credentials;
-
-		try {
-			credentials = await this.getCredentials('attoApi');
-		} catch {
-			// Credentials are optional for local address derivation.
-		}
 
 		for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
 			try {
@@ -662,6 +655,8 @@ export class Atto implements INodeType {
 					]),
 				);
 				if (operation === 'receivePending') parameters.inputItem = items[itemIndex].json;
+				// Local address derivation also works without configured credentials.
+				const credentials = await this.getCredentials('attoApi', itemIndex).catch(() => undefined);
 				const result = await executeAttoOperation(this, operation, parameters, credentials);
 				const results = Array.isArray(result) ? result : [result];
 
