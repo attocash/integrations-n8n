@@ -351,6 +351,35 @@ test('node execute passes resolved parameters and supports n8n defaults', async 
 	assert.deepEqual(requestedParameters, ['resource', 'operation', 'secretSource', 'walletSecretType', 'walletSecret', 'keyIndex']);
 });
 
+test('batch account lookups use the node URL resolved for each input item', async () => {
+	const items = [
+		{ json: { nodeUrl: 'https://first.example' } },
+		{ json: { nodeUrl: 'https://second.example' } },
+	];
+	const publicKey = '11'.repeat(32);
+	const address = addressFromPublicKey(publicKey).value;
+	const params = { resource: 'account', operation: 'getAccount', address };
+	const requests = [];
+	const node = new Atto();
+	const context = {
+		getInputData: () => items,
+		getNode: () => ({ name: 'Atto', type: node.description.name, typeVersion: 1, parameters: params }),
+		getNodeParameter: (name, _itemIndex, fallback) => params[name] ?? fallback,
+		getCredentials: async (_type, itemIndex = 0) => ({ nodeUrl: items[itemIndex].json.nodeUrl }),
+		continueOnFail: () => false,
+		helpers: {
+			httpRequest: async ({ url }) => {
+				requests.push(url);
+				return { statusCode: 404, body: '' };
+			},
+		},
+	};
+
+	const [output] = await node.execute.call(context);
+	assert.deepEqual(requests, items.map(({ json }) => `${json.nodeUrl}/accounts/${publicKey}`));
+	assert.deepEqual(output.map((item) => item.pairedItem), [{ item: 0 }, { item: 1 }]);
+});
+
 test('node wraps Commons validation failures with the failing item index', async () => {
 	const params = {
 		resource: 'account',
