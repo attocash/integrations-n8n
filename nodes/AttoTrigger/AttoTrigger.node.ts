@@ -8,34 +8,35 @@ import {
 	type ITriggerResponse,
 } from 'n8n-workflow';
 import {
+	addressSource,
+	queryMode,
 	startAttoEventStream,
 	type AttoParameters,
 	type AttoTriggerEvent,
 } from '../Atto/operations';
 
-const TRIGGER_PARAMETER_NAMES = [
-	'addressSource',
-	'addresses',
-	'queryMode',
-	'hash',
-	'fromHeight',
-	'toHeight',
-	'minAmount',
-	'minAmountUnit',
-] as const;
-
-type AttoTriggerParameterName = (typeof TRIGGER_PARAMETER_NAMES)[number];
-
-const TRIGGER_PARAMETER_DEFAULTS: Record<AttoTriggerParameterName, string> = {
-	addressSource: 'credentials',
-	addresses: '',
-	queryMode: 'credentials',
-	hash: '',
-	fromHeight: '',
-	toHeight: '',
-	minAmount: '1',
-	minAmountUnit: 'RAW',
-};
+function triggerParameters(context: ITriggerFunctions, event: AttoTriggerEvent): AttoParameters {
+	const parameters: AttoParameters = {};
+	if (event === 'account' || event === 'receivable') {
+		const source = addressSource(context.getNodeParameter('addressSource', 'credentials'), event === 'account');
+		parameters.addressSource = source;
+		if (source === 'manual') parameters.addresses = context.getNodeParameter('addresses', '');
+		if (event === 'receivable') {
+			parameters.minAmount = context.getNodeParameter('minAmount', '1');
+			parameters.minAmountUnit = context.getNodeParameter('minAmountUnit', 'RAW');
+		}
+	} else {
+		const mode = queryMode(context.getNodeParameter('queryMode', 'credentials'));
+		parameters.queryMode = mode;
+		if (mode === 'hash') parameters.hash = context.getNodeParameter('hash', '');
+		if (mode === 'manual') parameters.addresses = context.getNodeParameter('addresses', '');
+		if (mode === 'manual' || mode === 'credentials') {
+			parameters.fromHeight = context.getNodeParameter('fromHeight', '');
+			parameters.toHeight = context.getNodeParameter('toHeight', '');
+		}
+	}
+	return parameters;
+}
 
 const AMOUNT_UNITS = [
 	{
@@ -281,16 +282,10 @@ export class AttoTrigger implements INodeType {
 		try {
 			const credentials = await this.getCredentials('attoApi');
 			const event = this.getNodeParameter('event', 'receivable') as AttoTriggerEvent;
-			const parameters = Object.fromEntries(
-				TRIGGER_PARAMETER_NAMES.map((name) => [
-					name,
-					this.getNodeParameter(name, TRIGGER_PARAMETER_DEFAULTS[name]) as unknown,
-				]),
-			) as AttoParameters;
 			const stream = await startAttoEventStream(
 				this,
 				event,
-				parameters,
+				triggerParameters(this, event),
 				credentials,
 				(json) => this.emit([[{ json }]]),
 			);

@@ -16,7 +16,7 @@ import {
 } from '@attocash/commons-core';
 
 const require = createRequire(import.meta.url);
-const { NodeApiError, NodeOperationError } = require('n8n-workflow');
+const { NodeApiError, NodeOperationError, Workflow } = require('n8n-workflow');
 
 import { Atto } from '../dist/nodes/Atto/Atto.node.js';
 import { AttoTrigger } from '../dist/nodes/AttoTrigger/AttoTrigger.node.js';
@@ -456,7 +456,46 @@ test('node descriptions keep triggers out of AI tools without raw-output or poll
 	assert.equal(typeof trigger.trigger, 'function');
 });
 
-test('trigger startup supplies fallbacks for hidden parameters', async () => {
+test('trigger uses only the parameters of the resolved stream mode', async () => {
+	const trigger = new AttoTrigger();
+	const node = {
+		id: 'trigger', name: 'Atto Trigger', type: trigger.description.name, typeVersion: 1,
+		position: [0, 0],
+		parameters: {
+			event: 'transaction',
+			queryMode: '={{ "all" }}',
+			hash: '={{ $("Hash source").first().json.hash }}',
+		},
+	};
+	const workflow = new Workflow({
+		nodes: [node], connections: {}, active: false, nodeTypes: { getByNameAndVersion: () => trigger },
+	});
+	const paths = [];
+	const context = {
+		getCredentials: async () => ({ nodeUrl: 'https://node.example' }),
+		getNodeParameter: (name, fallback) => workflow.expression.getParameterValue(
+			node.parameters[name] ?? fallback, node.parameters, null, 0, 0, node.name, [], 'trigger', {},
+		),
+		getNode: () => node,
+		helpers: {
+			httpRequest: async ({ url }) => {
+				paths.push(new URL(url).pathname);
+				return Readable.from([]);
+			},
+		},
+		emit: () => {},
+	};
+
+	const response = await trigger.trigger.call(context);
+	await response.closeFunction();
+	assert.deepEqual(paths, ['/transactions/stream']);
+
+	node.parameters.queryMode = '={{ "hash" }}';
+	await assert.rejects(() => trigger.trigger.call(context), /Referenced node doesn't exist/);
+	assert.equal(paths.length, 1);
+});
+
+test('trigger startup supplies defaults for the active receivable parameters', async () => {
 	const requestedParameters = [];
 	const trigger = new AttoTrigger();
 	const context = {
@@ -474,11 +513,6 @@ test('trigger startup supplies fallbacks for hidden parameters', async () => {
 	assert.deepEqual(requestedParameters, [
 		'event',
 		'addressSource',
-		'addresses',
-		'queryMode',
-		'hash',
-		'fromHeight',
-		'toHeight',
 		'minAmount',
 		'minAmountUnit',
 	]);

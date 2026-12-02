@@ -339,14 +339,14 @@ function contextRequired(context: AttoContext | undefined): AttoContext {
 	return context;
 }
 
-function addressSource(value: unknown, allowAll: boolean): AddressSource {
+export function addressSource(value: unknown, allowAll: boolean): AddressSource {
 	const source = text(value || 'credentials');
 	if (source === 'credentials' || source === 'manual') return source;
 	if (allowAll && source === 'all') return source;
 	throw new Error('Address Source must be credentials, manual, or all');
 }
 
-function queryMode(value: unknown): QueryMode {
+export function queryMode(value: unknown): QueryMode {
 	const mode = text(value || 'credentials');
 	if (mode === 'credentials' || mode === 'manual' || mode === 'all' || mode === 'hash') return mode;
 	throw new Error('Query Mode must be credentials, manual, all, or hash');
