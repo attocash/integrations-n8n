@@ -57,7 +57,7 @@ Restart n8n if the nodes do not appear in the node picker. The [n8n community-no
 
 Start with a read so you can check that the node is installed and can reach the Atto API without setting up a wallet.
 
-1. Download [`examples/read-account.json`](./examples/read-account.json). On the n8n canvas, open the workflow menu and select **Import from File**.
+1. Download [`examples/read-account.json`](./examples/read-account.json). On the n8n canvas, open the workflow menu and choose **Import → From file** (or **Import from File** if shown). If n8n prompts you to connect its MCP connector, choose **Skip**. This workflow does not need it.
 2. In **Read Atto Account**, create an **Atto API** credential with `https://gatekeeper.live.application.atto.cash` as the **Node Base URL**. Leave **API Key** and **Wallet Secret** blank for this public lookup.
 3. Execute the workflow. It reads the prefilled public Atto Genesis address. Expect one item with `found: true`, `balance`, `representativeAddress`, `height`, and `frontier`. A valid address that hasn't been opened returns `found: false`.
 
