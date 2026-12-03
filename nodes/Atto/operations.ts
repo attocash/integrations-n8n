@@ -140,8 +140,8 @@ function positiveHeight(value: unknown, fieldName: string): string | undefined {
 	if (typeof value === 'number' && !Number.isSafeInteger(value)) {
 		throw new Error(`${fieldName} must be an exact integer. Enter large heights as text.`);
 	}
-	const valueText = typeof value === 'number' ? String(value) : text(value);
-	if (!/^\d{1,20}$/.test(valueText) || BigInt(valueText) < 1n || BigInt(valueText) > MAX_ACCOUNT_HEIGHT) {
+	const valueText = (typeof value === 'number' ? String(value) : text(value)).replace(/^0+/, '');
+	if (!/^\d{1,20}$/.test(valueText) || BigInt(valueText) > MAX_ACCOUNT_HEIGHT) {
 		throw new Error(`${fieldName} must be an integer from 1 to ${MAX_ACCOUNT_HEIGHT}`);
 	}
 	return valueText;
