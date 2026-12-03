@@ -39,6 +39,10 @@ Use **Transaction > Send** with:
 
 The source address is derived from the wallet secret and key index. The node signs through Atto Commons wallet APIs and returns the published transaction hash, status, source address, destination address, and amount.
 
+## Exact amounts
+
+Use decimal text in **Amount** or **Minimum Amount** when every raw unit must be exact. In an n8n expression, return a string such as `{{ "10000000.000000001" }}` for ATTO or `{{ "9007199254740993" }}` for RAW. A numeric expression can round before the node reads it.
+
 ## Receivable: Receive
 
 Use **Receivable > Receive** with a signing wallet, Node Base URL, and Worker Base URL after an **Atto Trigger** receivable event or **Receivable > Get** node. The receiving address is derived from the wallet secret and key index. The node receives the incoming item's `receivable` payload, publishes a receive block, and returns the receive hash, amount, and receivable JSON.
