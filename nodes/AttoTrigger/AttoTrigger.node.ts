@@ -260,7 +260,7 @@ export class AttoTrigger implements INodeType {
 						event: ['receivable'],
 					},
 				},
-				description: 'Smallest receivable amount to match',
+				description: 'Smallest receivable amount to match. Use decimal text for exact amounts in ATTO or RAW.',
 			},
 			{
 				displayName: 'Minimum Amount Unit',

@@ -523,7 +523,7 @@ export class Atto implements INodeType {
 						operation: ['sendTransaction'],
 					},
 				},
-				description: 'Positive amount to send',
+				description: 'Positive amount to send. Use decimal text for exact amounts in ATTO or RAW.',
 			},
 			{
 				displayName: 'Amount Unit',
@@ -548,7 +548,7 @@ export class Atto implements INodeType {
 						operation: ['getReceivables'],
 					},
 				},
-				description: 'Smallest receivable amount to match',
+				description: 'Smallest receivable amount to match. Use decimal text for exact amounts in ATTO or RAW.',
 			},
 			{
 				displayName: 'Minimum Amount Unit',
