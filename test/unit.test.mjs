@@ -318,14 +318,41 @@ test('preserves numeric height expressions and exact text heights in reads and t
 	assert.deepEqual(attoHttpStreamRequest(trigger).body, { search });
 });
 
+test('preserves zero-padded exact height values in reads and triggers', async () => {
+	const address = addressFromPublicKey('11'.repeat(32)).value;
+	const otherAddress = addressFromPublicKey('22'.repeat(32)).value;
+	const credentials = { nodeUrl: 'http://localhost' };
+	const maximum = '18446744073709551615';
+	const parameters = {
+		queryMode: 'manual', addresses: address,
+		fromHeight: '000000000000000000007', toHeight: `000${maximum}`,
+	};
+	const context = { helpers: { httpRequest: async (request) => {
+		const query = new URL(request.url).searchParams;
+		assert.equal(query.get('fromHeight'), '7');
+		assert.equal(query.get('toHeight'), maximum);
+		return Readable.from([]);
+	} } };
+
+	await executeAttoOperation(context, 'getTransactions', parameters, credentials);
+	const trigger = await attoStreamRequest('accountEntry', {
+		...parameters, addresses: `${address}\n${otherAddress}`,
+	}, credentials);
+	assert.deepEqual(attoHttpStreamRequest(trigger).body, {
+		search: [address, otherAddress].map((address) => ({ address, fromHeight: '7', toHeight: maximum })),
+	});
+});
+
 test('rejects invalid address stream heights before opening a read or a trigger', async () => {
 	const address = addressFromPublicKey('11'.repeat(32)).value;
 	const credentials = { nodeUrl: 'http://localhost' };
 	const context = { helpers: { httpRequest: async () => assert.fail('Unexpected HTTP request') } };
 	for (const [heights, message] of [
 		[{ fromHeight: 0 }, /From Height/],
+		[{ fromHeight: '000000000000000000000' }, /From Height/],
 		[{ fromHeight: Number.MAX_SAFE_INTEGER + 1 }, /From Height/],
 		[{ toHeight: '18446744073709551616' }, /To Height/],
+		[{ toHeight: '00018446744073709551616' }, /To Height/],
 		[{ fromHeight: '9007199254740993', toHeight: '9007199254740992' }, /To Height.*From Height/],
 	]) {
 		const parameters = { queryMode: 'manual', addresses: address, ...heights };
