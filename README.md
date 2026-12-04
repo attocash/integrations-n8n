@@ -107,7 +107,11 @@ Send and receive wait up to 60 seconds for publication by default. Stream reads 
 | Transaction | Hash, credential-derived address, manual addresses, or all transactions |
 | Account Entry | Hash, credential-derived address, manual addresses, or all entries |
 
-Triggers use Atto's NDJSON endpoints. When a stream closes or fails, the node reconnects with exponential backoff from 1 to 30 seconds. Receiving an event resets the delay. Address-filtered transaction and account-entry triggers resume after the last emitted height for each address; a configured To Height ends reconnection after every selected address reaches it. The resume positions are held in memory for the life of the trigger.
+Triggers use Atto's NDJSON endpoints. When a stream closes or fails, the node reconnects with exponential backoff from 1 to 30 seconds. Receiving an event resets the delay. Address-filtered transaction and account-entry triggers resume after the last emitted height for each address; a configured To Height ends reconnection after every selected address reaches it. By default, the resume positions are held in memory for the life of the trigger.
+
+To resume after a workflow restart, enable **Resume on Reactivation** on an address-filtered Transaction or Account Entry trigger. Each production emission records a height per address in n8n's node static data. On activation the trigger requests the next height for each saved address. New addresses start at **From Height**. A completed range stays idle until you raise **To Height**.
+
+Manual tests and runs with the option off ignore the saved positions. Changing the node URL, event or **From Height** starts a separate range. Only the last configuration to emit is saved, including its selected addresses. n8n saves positions when events are emitted, even if a downstream step fails. A failed save can replay events. Retry failed executions in n8n and use the address and height to deduplicate writes.
 
 ## Example workflows
 
