@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import {
@@ -578,6 +580,128 @@ test('a hash trigger completes only after delivering the requested entry', async
 		assert.deepEqual(output, [OTHER_HASH]);
 		assert.equal(attempts, 2);
 		assert.equal(fake.timers.length, 1);
+	} finally {
+		await stream.close();
+	}
+});
+
+test('opted-in account-entry triggers resume independently after reactivation', async () => {
+	const addresses = [PUBLIC_KEY, OTHER_PUBLIC_KEY].map((key) => addressFromPublicKey(key).value);
+	let saved = {};
+	const emitted = [];
+	async function activate() {
+		const fake = fakeRuntime();
+		const stream = await startAttoEventStream(
+			{ getWorkflowStaticData: () => saved, getMode: () => 'trigger' },
+			'accountEntry',
+			{ queryMode: 'manual', addresses: addresses.join(','), resumeOnActivation: true },
+			{ nodeUrl: 'http://localhost' },
+			(item) => emitted.push(item.height),
+			fake.runtime,
+		);
+		return { stream, subscription: fake.subscriptions[0] };
+	}
+	const first = await activate();
+	try {
+		first.subscription.emit(ACCOUNT_ENTRY);
+		first.subscription.emit({ ...ACCOUNT_ENTRY, publicKey: OTHER_PUBLIC_KEY, height: '3' });
+		await delay(0);
+	} finally {
+		await first.stream.close();
+	}
+	saved = JSON.parse(JSON.stringify(saved));
+	const second = await activate();
+	try {
+		second.subscription.emit(ACCOUNT_ENTRY);
+		second.subscription.emit({ ...ACCOUNT_ENTRY, height: '2' });
+		await delay(0);
+		assert.deepEqual(emitted, ['1', '3', '2']);
+		assert.deepEqual(second.subscription.request.body.search, [
+			{ address: addresses[0], fromHeight: '2' },
+			{ address: addresses[1], fromHeight: '4' },
+		]);
+	} finally {
+		await second.stream.close();
+	}
+});
+
+test('a production trigger checkpoints at emit; manual runs and new ranges start independently', async () => {
+	const { Workflow } = createRequire(import.meta.url)('n8n-workflow');
+	const trigger = new AttoTrigger();
+	const address = addressFromPublicKey(PUBLIC_KEY).value;
+	const node = {
+		name: 'Atto Trigger',
+		type: '@attocash/n8n-nodes-atto.attoTrigger',
+		typeVersion: 1,
+		parameters: {},
+	};
+	let stored = {};
+	const height = '9007199254740993';
+	async function activate({ mode = 'trigger', nodeUrl = 'https://node.example', ...extra } = {}) {
+		const workflow = new Workflow({
+			nodes: [node], connections: {}, active: true, staticData: JSON.parse(JSON.stringify(stored)),
+			nodeTypes: { getByNameAndVersion: () => trigger },
+		});
+		const parameters = {
+			event: 'accountEntry', queryMode: 'manual', addresses: address, resumeOnActivation: true, ...extra,
+		};
+		let from;
+		const stream = await trigger.trigger.call({
+			getNode: () => node,
+			getMode: () => mode,
+			getCredentials: async () => ({ nodeUrl }),
+			getNodeParameter: (name, fallback) => parameters[name] ?? fallback,
+			getWorkflowStaticData: (type) => workflow.getStaticData(type, node),
+			helpers: {
+				httpRequest: async ({ url }) => {
+					from = new URL(url).searchParams.get('fromHeight');
+					return Readable.from([JSON.stringify({ ...ACCOUNT_ENTRY, height }) + '\n']);
+				},
+			},
+			emit() {
+				stored = JSON.parse(JSON.stringify(workflow.staticData));
+			},
+		});
+		await delay(0);
+		await stream.closeFunction();
+		return from;
+	}
+	assert.equal(await activate(), '1');
+	assert.equal(await activate(), '9007199254740994');
+	assert.equal(await activate({ toHeight: height }), undefined);
+	const checkpoint = stored;
+	assert.equal(await activate({ mode: 'manual' }), '1');
+	assert.equal(await activate({ resumeOnActivation: false }), '1');
+	assert.deepEqual(stored, checkpoint);
+	assert.equal(await activate({ fromHeight: '10' }), '10');
+	assert.equal(await activate({ nodeUrl: 'https://other.example', fromHeight: '10' }), '10');
+});
+
+test('a synchronous emission failure leaves the transaction eligible for retry', async () => {
+	const fake = fakeRuntime();
+	const address = addressFromPublicKey(PUBLIC_KEY).value;
+	const saved = {};
+	let attempts = 0;
+	const stream = await startAttoEventStream(
+		{ getWorkflowStaticData: () => saved, getMode: () => 'trigger' },
+		'transaction',
+		{ queryMode: 'manual', addresses: address, resumeOnActivation: true },
+		{ nodeUrl: 'http://localhost' },
+		() => {
+			if (++attempts === 1) throw new Error('emit failed');
+		},
+		fake.runtime,
+	);
+	try {
+		fake.subscriptions[0].emit(TRANSACTION);
+		await delay(0);
+		assert.deepEqual(saved, {});
+		fake.runNextTimer();
+		await delay(0);
+		fake.subscriptions[1].emit(TRANSACTION);
+		await delay(0);
+		assert.equal(attempts, 2);
+		assert.equal(saved.attoCursor.heights[address], '2');
 	} finally {
 		await stream.close();
 	}

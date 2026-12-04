@@ -33,6 +33,7 @@ function triggerParameters(context: ITriggerFunctions, event: AttoTriggerEvent):
 		if (mode === 'manual' || mode === 'credentials') {
 			parameters.fromHeight = context.getNodeParameter('fromHeight', '');
 			parameters.toHeight = context.getNodeParameter('toHeight', '');
+			parameters.resumeOnActivation = context.getNodeParameter('resumeOnActivation', false);
 		}
 	}
 	return parameters;
@@ -249,6 +250,19 @@ export class AttoTrigger implements INodeType {
 					},
 				},
 				description: 'Optional last account height to include',
+			},
+			{
+				displayName: 'Resume on Reactivation',
+				name: 'resumeOnActivation',
+				type: 'boolean',
+				default: false,
+				displayOptions: {
+					show: {
+						event: ['transaction', 'accountEntry'],
+						queryMode: ['credentials', 'manual'],
+					},
+				},
+				description: 'Whether to use heights saved in n8n node static data when the production trigger starts again. Manual tests always start at From Height.',
 			},
 			{
 				displayName: 'Minimum Amount',
