@@ -172,6 +172,52 @@ test('returns the stable account output without a raw-output option', async () =
 	assert.equal('serverMetadata' in result, false);
 });
 
+test('Account Get distinguishes an explicit 404 from an unusable successful response', async (t) => {
+	const publicKey = '11'.repeat(32);
+	const address = addressFromPublicKey(publicKey).value;
+	const nodeUrl = 'http://localhost';
+	const node = new Atto();
+	const parameters = { resource: 'account', operation: 'getAccount', address };
+	for (const [label, response, errorMessage] of [
+		['explicit 404', { statusCode: 404, body: '' }],
+		['empty 200', { statusCode: 200, body: '' }, /invalid JSON/],
+		['whitespace 200', { statusCode: 200, body: '  \n' }, /invalid JSON/],
+		['missing body 204', { statusCode: 204 }, /invalid JSON/],
+		['undefined body 204', { statusCode: 204, body: undefined }, /invalid JSON/],
+		['JSON null 200', { statusCode: 200, body: 'null' }, /expected an account object/],
+		['JSON false 200', { statusCode: 200, body: 'false' }, /expected an account object/],
+		['JSON array 200', { statusCode: 200, body: '[]' }, /expected an account object/],
+		['upstream 503', { statusCode: 503, body: '' }, /API request failed/],
+	]) {
+		await t.test(label, async () => {
+			const requests = [];
+			const context = {
+				getInputData: () => [{ json: {} }],
+				getNode: () => ({ name: 'Atto', type: node.description.name, typeVersion: 1, parameters }),
+				getNodeParameter: (name, _itemIndex, fallback) => parameters[name] ?? fallback,
+				getCredentials: async () => ({ nodeUrl }),
+				continueOnFail: () => false,
+				helpers: { httpRequest: async (request) => { requests.push(request); return response; } },
+			};
+			if (errorMessage) {
+				await assert.rejects(() => node.execute.call(context), (error) => {
+					assert.ok(error instanceof NodeApiError);
+					assert.match(error.message, errorMessage);
+					assert.equal(error.context.itemIndex, 0);
+					return true;
+				});
+			} else {
+				const [output] = await node.execute.call(context);
+				assert.deepEqual(output, [{ json: { found: false, address }, pairedItem: { item: 0 } }]);
+			}
+			assert.equal(requests.length, 1);
+			assert.equal(requests[0].url, `${nodeUrl}/accounts/${publicKey}`);
+			assert.equal(requests[0].method, 'GET');
+			assert.equal(requests[0].returnFullResponse, true);
+		});
+	}
+});
+
 test('a receive reports the representative that is actually in effect', async () => {
 	const privateKey = AttoPrivateKey.Companion.generate();
 	const publicKey = (await toPublicKey(privateKey)).toString();
