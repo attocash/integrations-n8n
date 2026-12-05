@@ -186,8 +186,8 @@ function responseStatus(response: unknown): number | undefined {
 	return Number.isFinite(status) ? status : undefined;
 }
 
-function responseBody(response: unknown): unknown {
-	if (!response || typeof response !== 'object' || !('body' in response)) return response;
+function responseBody(response: unknown, fullResponse: boolean): unknown {
+	if (!response || typeof response !== 'object' || (!fullResponse && !('body' in response))) return response;
 	return (response as { body: unknown }).body;
 }
 
@@ -216,11 +216,11 @@ async function requestText(
 
 	try {
 		const response = await context.helpers.httpRequest(request);
-		if (options.allowNotFound && responseStatus(response) === 404) return undefined;
 		const status = responseStatus(response);
+		if (options.allowNotFound && status === 404) return undefined;
 		if (status !== undefined && status >= 400) throw new Error(`Atto API returned HTTP ${status}`);
-		const body = responseBody(response);
-		return typeof body === 'string' ? body : JSON.stringify(body);
+		const body = responseBody(response, options.allowNotFound === true && status !== undefined);
+		return typeof body === 'string' ? body : (JSON.stringify(body) ?? '');
 	} catch (error) {
 		throw apiError(context, error, `Atto API request failed: ${method} /${path}`);
 	}
@@ -235,7 +235,9 @@ async function requestJson(
 	options: { body?: IDataObject; timeoutMs?: number; allowNotFound?: boolean } = {},
 ): Promise<unknown | undefined> {
 	const body = await requestText(context, value, baseUrl, method, path, options);
-	if (body === undefined || !body.trim()) return undefined;
+	// For a lookup that can return 404, only that status means absence. An
+	// empty successful response is invalid JSON, not an unopened account.
+	if (body === undefined || (!options.allowNotFound && !body.trim())) return undefined;
 	try {
 		return parseAttoJson(body);
 	} catch (error) {
@@ -533,10 +535,16 @@ async function accountByAddress(
 	value: AttoCredentials,
 	address: AttoAddress,
 ): Promise<IDataObject | undefined> {
-	return (await requestJson(context, value, requireNodeUrl(value), 'GET', `accounts/${address.publicKey}`, {
+	const path = `accounts/${address.publicKey}`;
+	const account = await requestJson(context, value, requireNodeUrl(value), 'GET', path, {
 		allowNotFound: true,
 		timeoutMs: 3000,
-	})) as IDataObject | undefined;
+	});
+	if (account === undefined) return undefined;
+	if (account === null || typeof account !== 'object' || Array.isArray(account)) {
+		throw apiError(context, new Error('Expected an account object'), `Atto API returned invalid data for GET /${path}: expected an account object`);
+	}
+	return account as IDataObject;
 }
 
 async function nodeTimestamp(context: AttoContext, value: AttoCredentials): Promise<number> {
