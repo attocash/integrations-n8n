@@ -187,6 +187,8 @@ test('Account Get distinguishes an explicit 404 from an unusable successful resp
 		['JSON null 200', { statusCode: 200, body: 'null' }, /expected an account object/],
 		['JSON false 200', { statusCode: 200, body: 'false' }, /expected an account object/],
 		['JSON array 200', { statusCode: 200, body: '[]' }, /expected an account object/],
+		['empty JSON object 200', { statusCode: 200, body: '{}' }, /expected valid account fields/],
+		['JSON error object 200', { statusCode: 200, body: '{"error":"fixture-body-marker"}' }, /expected valid account fields/],
 		['upstream 503', { statusCode: 503, body: '' }, /API request failed/],
 	]) {
 		await t.test(label, async () => {
@@ -203,6 +205,7 @@ test('Account Get distinguishes an explicit 404 from an unusable successful resp
 				await assert.rejects(() => node.execute.call(context), (error) => {
 					assert.ok(error instanceof NodeApiError);
 					assert.match(error.message, errorMessage);
+					assert.doesNotMatch(`${error.message}\n${error.description ?? ''}`, /fixture-body-marker/);
 					assert.equal(error.context.itemIndex, 0);
 					return true;
 				});
