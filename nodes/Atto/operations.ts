@@ -654,7 +654,15 @@ export async function executeAttoOperation(
 	if (operation === 'getAccount') {
 		const address = parseAddress(parameters.address ?? parameters.lookupAddress);
 		const account = await accountByAddress(execution, value, address);
-		return account ? accountOutput(account) : { found: false, address: address.value };
+		if (account === undefined) return { found: false, address: address.value };
+		try {
+			return accountOutput(account);
+		} catch {
+			// The decoder's exception can include the response body. Report the
+			// failed lookup without copying that body into execution records.
+			const message = 'Expected valid account fields';
+			throw apiError(execution, { message }, `Atto API returned invalid data for GET /accounts/${address.publicKey}: expected valid account fields`);
+		}
 	}
 	if (operation === 'getReceivables') {
 		return (await requestStream(execution, value, await receivableStreamRequest(parameters, value))).map((item) => receivableOutput(item));
