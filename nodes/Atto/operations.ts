@@ -9,6 +9,7 @@ import {
 } from 'n8n-workflow';
 import {
 	accountEntryOutput,
+	accountModel,
 	accountOutput,
 	addressFromPublicKey,
 	amountOutput,
@@ -27,6 +28,7 @@ import {
 	stringifyAttoJson,
 	transactionOutput,
 	workTarget,
+	type AttoAccountModel,
 	type AttoAddress,
 	type AttoBlockModel,
 	type AttoCredentials,
@@ -182,8 +184,10 @@ function apiError(context: AttoContext, error: unknown, message: string): NodeAp
 function responseStatus(response: unknown): number | undefined {
 	if (!response || typeof response !== 'object') return undefined;
 	const value = response as { status?: unknown; statusCode?: unknown };
-	const status = Number(value.statusCode ?? value.status);
-	return Number.isFinite(status) ? status : undefined;
+	const candidate = value.statusCode ?? value.status;
+	if (typeof candidate !== 'number' && (typeof candidate !== 'string' || !candidate.trim())) return undefined;
+	const status = Number(candidate);
+	return Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined;
 }
 
 function responseBody(response: unknown, fullResponse: boolean): unknown {
@@ -218,7 +222,9 @@ async function requestText(
 		const response = await context.helpers.httpRequest(request);
 		const status = responseStatus(response);
 		if (options.allowNotFound && status === 404) return undefined;
-		if (status !== undefined && status >= 400) throw new Error(`Atto API returned HTTP ${status}`);
+		if (status !== undefined && (status >= 400 || (options.allowNotFound && (status < 200 || status >= 300)))) {
+			throw new Error(`Atto API returned HTTP ${status}`);
+		}
 		const body = responseBody(response, options.allowNotFound === true && status !== undefined);
 		return typeof body === 'string' ? body : (JSON.stringify(body) ?? '');
 	} catch (error) {
@@ -240,8 +246,9 @@ async function requestJson(
 	if (body === undefined || (!options.allowNotFound && !body.trim())) return undefined;
 	try {
 		return parseAttoJson(body);
-	} catch (error) {
-		throw apiError(context, error, `Atto API returned invalid JSON for ${method} /${path}`);
+	} catch {
+		// JSON.parse errors can include the response body.
+		throw apiError(context, { message: 'Expected a JSON response' }, `Atto API returned invalid JSON for ${method} /${path}`);
 	}
 }
 
@@ -534,7 +541,7 @@ async function accountByAddress(
 	context: AttoContext,
 	value: AttoCredentials,
 	address: AttoAddress,
-): Promise<IDataObject | undefined> {
+): Promise<AttoAccountModel | undefined> {
 	const path = `accounts/${address.publicKey}`;
 	const account = await requestJson(context, value, requireNodeUrl(value), 'GET', path, {
 		allowNotFound: true,
@@ -542,9 +549,14 @@ async function accountByAddress(
 	});
 	if (account === undefined) return undefined;
 	if (account === null || typeof account !== 'object' || Array.isArray(account)) {
-		throw apiError(context, new Error('Expected an account object'), `Atto API returned invalid data for GET /${path}: expected an account object`);
+		throw apiError(context, { message: 'Expected an account object' }, `Atto API returned invalid data for GET /${path}: expected an account object`);
 	}
-	return account as IDataObject;
+	try {
+		return accountModel(account as IDataObject);
+	} catch {
+		// The protocol decoder can include the original JSON in its error.
+		throw apiError(context, { message: 'Expected valid account fields' }, `Atto API returned invalid data for GET /${path}: expected valid account fields`);
+	}
 }
 
 async function nodeTimestamp(context: AttoContext, value: AttoCredentials): Promise<number> {
@@ -654,15 +666,7 @@ export async function executeAttoOperation(
 	if (operation === 'getAccount') {
 		const address = parseAddress(parameters.address ?? parameters.lookupAddress);
 		const account = await accountByAddress(execution, value, address);
-		if (account === undefined) return { found: false, address: address.value };
-		try {
-			return accountOutput(account);
-		} catch {
-			// The decoder's exception can include the response body. Report the
-			// failed lookup without copying that body into execution records.
-			const message = 'Expected valid account fields';
-			throw apiError(execution, { message }, `Atto API returned invalid data for GET /accounts/${address.publicKey}: expected valid account fields`);
-		}
+		return account === undefined ? { found: false, address: address.value } : accountOutput(account);
 	}
 	if (operation === 'getReceivables') {
 		return (await requestStream(execution, value, await receivableStreamRequest(parameters, value))).map((item) => receivableOutput(item));
@@ -711,7 +715,7 @@ export async function executeAttoOperation(
 		return {
 			...transactionOutput(transaction, 'received'),
 			address: derived.value,
-			representativeAddress: account ? accountOutput(account).representativeAddress : representative.value,
+			representativeAddress: account?.representativeAddress.value ?? representative.value,
 			amount: amountOutput(receivable.amount),
 		};
 	}
