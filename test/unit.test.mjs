@@ -22,6 +22,7 @@ import { Atto } from '../dist/nodes/Atto/Atto.node.js';
 import { AttoTrigger } from '../dist/nodes/AttoTrigger/AttoTrigger.node.js';
 import { attoHttpStreamRequest, attoStreamRequest, executeAttoOperation } from '../dist/nodes/Atto/operations.js';
 import {
+	accountModel,
 	addressFromPublicKey,
 	blockHash,
 	createSendBlock,
@@ -150,17 +151,8 @@ test('returns the stable account output without a raw-output option', async () =
 		serverMetadata: 'preserved',
 	};
 	const address = addressFromPublicKey(account.publicKey).value;
-	const context = {
-		getNode: () => ({ name: 'Atto', type: '@attocash/n8n-nodes-atto.atto', typeVersion: 1, parameters: {} }),
-		helpers: {
-			httpRequest: async () => JSON.stringify(account),
-		},
-	};
 	const credentials = { nodeUrl: 'http://localhost' };
-
-	const result = await executeAttoOperation(context, 'getAccount', { address }, credentials);
-
-	assert.deepEqual(result, {
+	const expected = {
 		found: true,
 		address,
 		publicKey: account.publicKey,
@@ -168,9 +160,27 @@ test('returns the stable account output without a raw-output option', async () =
 		representativeAddress: addressFromPublicKey(account.representativePublicKey).value,
 		height: '2',
 		frontier: account.lastTransactionHash,
-	});
-	assert.equal('serverMetadata' in result, false);
+	};
+	const body = JSON.stringify(account);
+	for (const response of [body, { statusCode: 200, body }, { status: 200, body }, { status: null, body }, { statusCode: '', body }]) {
+		const context = {
+			getNode: () => ({ name: 'Atto', type: '@attocash/n8n-nodes-atto.atto', typeVersion: 1, parameters: {} }),
+			helpers: { httpRequest: async () => response },
+		};
+		assert.deepEqual(await executeAttoOperation(context, 'getAccount', { address }, credentials), expected);
+	}
 });
+
+function assertRedactedAccountError(error, message) {
+	assert.ok(error instanceof NodeApiError);
+	assert.match(error.message, message);
+	assert.doesNotMatch(JSON.stringify({
+		message: error.message,
+		description: error.description,
+		messages: error.messages,
+		errorResponse: error.errorResponse,
+	}), /fixture-body-marker/);
+}
 
 test('Account Get distinguishes an explicit 404 from an unusable successful response', async (t) => {
 	const publicKey = '11'.repeat(32);
@@ -178,18 +188,21 @@ test('Account Get distinguishes an explicit 404 from an unusable successful resp
 	const nodeUrl = 'http://localhost';
 	const node = new Atto();
 	const parameters = { resource: 'account', operation: 'getAccount', address };
-	for (const [label, response, errorMessage] of [
+	for (const [label, response, errorMessage, description] of [
 		['explicit 404', { statusCode: 404, body: '' }],
 		['empty 200', { statusCode: 200, body: '' }, /invalid JSON/],
 		['whitespace 200', { statusCode: 200, body: '  \n' }, /invalid JSON/],
 		['missing body 204', { statusCode: 204 }, /invalid JSON/],
 		['undefined body 204', { statusCode: 204, body: undefined }, /invalid JSON/],
+		['non-JSON 200', { statusCode: 200, body: 'fixture-body-marker' }, /invalid JSON/],
 		['JSON null 200', { statusCode: 200, body: 'null' }, /expected an account object/],
 		['JSON false 200', { statusCode: 200, body: 'false' }, /expected an account object/],
 		['JSON array 200', { statusCode: 200, body: '[]' }, /expected an account object/],
 		['empty JSON object 200', { statusCode: 200, body: '{}' }, /expected valid account fields/],
-		['JSON error object 200', { statusCode: 200, body: '{"error":"fixture-body-marker"}' }, /expected valid account fields/],
-		['upstream 503', { statusCode: 503, body: '' }, /API request failed/],
+		['JSON error object 200', { statusCode: 200, body: '{"error":"bad account"}' }, /expected valid account fields/],
+		['malformed known field 200', { statusCode: 200, body: '{"version":"fixture-body-marker"}' }, /expected valid account fields/],
+		['unexpected 304', { statusCode: 304, body: '' }, /API request failed/, /HTTP 304/],
+		['upstream 503', { statusCode: 503, body: '' }, /API request failed/, /HTTP 503/],
 	]) {
 		await t.test(label, async () => {
 			const requests = [];
@@ -203,9 +216,8 @@ test('Account Get distinguishes an explicit 404 from an unusable successful resp
 			};
 			if (errorMessage) {
 				await assert.rejects(() => node.execute.call(context), (error) => {
-					assert.ok(error instanceof NodeApiError);
-					assert.match(error.message, errorMessage);
-					assert.doesNotMatch(`${error.message}\n${error.description ?? ''}`, /fixture-body-marker/);
+					assertRedactedAccountError(error, errorMessage);
+					if (description) assert.match(error.description, description);
 					assert.equal(error.context.itemIndex, 0);
 					return true;
 				});
@@ -217,6 +229,37 @@ test('Account Get distinguishes an explicit 404 from an unusable successful resp
 			assert.equal(requests[0].url, `${nodeUrl}/accounts/${publicKey}`);
 			assert.equal(requests[0].method, 'GET');
 			assert.equal(requests[0].returnFullResponse, true);
+		});
+	}
+});
+
+test('operations stop at a malformed account lookup before making follow-up requests', async (t) => {
+	const privateKey = AttoPrivateKey.Companion.generate();
+	const publicKey = (await toPublicKey(privateKey)).toString();
+	const nodeUrl = 'http://node.invalid';
+	const address = addressFromPublicKey('11'.repeat(32)).value;
+	for (const operation of ['sendTransaction', 'receivePending', 'changeRepresentative']) {
+		await t.test(operation, async () => {
+			const requests = [];
+			const context = {
+				getNode: () => ({ name: 'Atto', type: '@attocash/n8n-nodes-atto.atto', typeVersion: 1, parameters: {} }),
+				helpers: {
+					async httpRequest({ url, method }) {
+						requests.push([method, url]);
+						assert.equal(url, `${nodeUrl}/accounts/${publicKey}`, 'No request should follow an invalid account');
+						return { statusCode: 200, body: '{"version":"fixture-body-marker"}' };
+					},
+				},
+			};
+			await assert.rejects(() => executeAttoOperation(context, operation, {
+				secretSource: 'node', walletSecretType: 'privateKey', walletSecret: toHex(privateKey.value),
+				destinationAddress: address, representativeAddress: address, amount: '1', amountUnit: 'ATTO',
+				inputItem: { hash: 'BB'.repeat(32) },
+			}, { nodeUrl }), (error) => {
+				assertRedactedAccountError(error, /expected valid account fields/);
+				return true;
+			});
+			assert.deepEqual(requests, [['GET', `${nodeUrl}/accounts/${publicKey}`]]);
 		});
 	}
 });
@@ -476,11 +519,11 @@ test('keeps field-specific amount and send validation around Commons', () => {
 	assert.throws(() => parseAmount('0', 'ATTO', 'Amount'), /positive Atto amount/);
 	assert.throws(() => parseAmount('0.0000000001', 'ATTO', 'Amount'), /exceeds 9 decimal places/);
 	assert.throws(
-		() => createSendBlock(account, addressFromPublicKey(account.publicKey), parseAmount('1', 'ATTO', 'Amount'), 1705517158478),
+		() => createSendBlock(accountModel(account), addressFromPublicKey(account.publicKey), parseAmount('1', 'ATTO', 'Amount'), 1705517158478),
 		/Destination Address must differ/,
 	);
 	assert.throws(
-		() => createSendBlock(account, addressFromPublicKey(account.representativePublicKey), parseAmount('13', 'ATTO', 'Amount'), 1705517158478),
+		() => createSendBlock(accountModel(account), addressFromPublicKey(account.representativePublicKey), parseAmount('13', 'ATTO', 'Amount'), 1705517158478),
 		/Account balance 12000000000 is not enough to send 13000000000/,
 	);
 });

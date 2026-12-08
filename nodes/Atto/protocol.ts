@@ -72,6 +72,7 @@ export type DerivedAddress = AttoAddress & {
 	signer: CommonsSigner;
 };
 
+export type AttoAccountModel = CommonsAccount;
 export type AttoBlockModel = CommonsBlock;
 
 export type SignedTransaction = {
@@ -134,7 +135,7 @@ function dataObjectFromJson(value: string, entityName: string): IDataObject {
 	return parsed as IDataObject;
 }
 
-function accountModel(value: IDataObject): CommonsAccount {
+export function accountModel(value: IDataObject): AttoAccountModel {
 	return CommonsAccount.fromJson(stringifyAttoJson(value));
 }
 
@@ -272,22 +273,21 @@ export function workTarget(block: IDataObject | CommonsBlock): string {
 }
 
 export function createSendBlock(
-	account: IDataObject,
+	account: AttoAccountModel,
 	receiver: AttoAddress,
 	amount: CommonsAmount,
 	timestamp: number,
 ): CommonsBlock {
-	const model = accountModel(account);
-	const balance = BigInt(model.balance.toString());
+	const balance = BigInt(account.balance.toString());
 	const rawAmount = BigInt(amount.toString());
 	if (rawAmount > balance) {
 		throw new Error(`Account balance ${balance} is not enough to send ${rawAmount}`);
 	}
-	if (model.publicKey.toString() === receiver.publicKey) {
+	if (account.publicKey.toString() === receiver.publicKey) {
 		throw new Error('Destination Address must differ from the source address');
 	}
 	return attoAccountSend(
-		model,
+		account,
 		receiver.model,
 		amount,
 		new Date(timestamp).toISOString(),
@@ -295,7 +295,7 @@ export function createSendBlock(
 }
 
 export function createReceiveBlock(
-	account: IDataObject | undefined,
+	account: AttoAccountModel | undefined,
 	receivable: IDataObject,
 	representative: AttoAddress,
 	timestamp: number,
@@ -303,24 +303,23 @@ export function createReceiveBlock(
 	const model = receivableModel(receivable);
 	const timestampIso = new Date(timestamp).toISOString();
 	return account
-		? attoAccountReceive(accountModel(account), model, timestampIso).block
+		? attoAccountReceive(account, model, timestampIso).block
 		: attoAccountOpen(representative.model, model, timestampIso).block;
 }
 
 export function createChangeBlock(
-	account: IDataObject,
+	account: AttoAccountModel,
 	representative: AttoAddress,
 	timestamp: number,
 ): CommonsBlock {
 	return attoAccountChange(
-		accountModel(account),
+		account,
 		representative.model,
 		new Date(timestamp).toISOString(),
 	).block;
 }
 
-export function accountOutput(account: IDataObject): IDataObject {
-	const model = accountModel(account);
+export function accountOutput(model: AttoAccountModel): IDataObject {
 	return {
 		found: true,
 		address: model.address.value,
@@ -376,7 +375,7 @@ export function streamEventOutput(
 		'toJson' in value && typeof value.toJson === 'function'
 			? dataObjectFromJson(value.toJson(), `Atto ${event}`)
 			: value;
-	if (event === 'account') return accountOutput(item);
+	if (event === 'account') return accountOutput(accountModel(item));
 	if (event === 'receivable') return receivableOutput(item);
 	if (event === 'transaction') return transactionOutput(item);
 	return accountEntryOutput(item);
