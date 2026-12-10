@@ -4,6 +4,7 @@ import {
 	NodeOperationError,
 	type INodeType,
 	type INodeTypeDescription,
+	type IRun,
 	type ITriggerFunctions,
 	type ITriggerResponse,
 } from 'n8n-workflow';
@@ -301,7 +302,12 @@ export class AttoTrigger implements INodeType {
 				event,
 				triggerParameters(this, event),
 				credentials,
-				(json) => this.emit([[{ json }]]),
+				(json, completed) => {
+					if (!completed) return this.emit([[{ json }]]);
+					const done = this.helpers.createDeferredPromise<IRun>();
+					void done.promise.then((run) => completed(run?.status === 'success'), () => completed(false));
+					this.emit([[{ json }]], undefined, done);
+				},
 			);
 			return {
 				closeFunction: async () => stream.close(),
