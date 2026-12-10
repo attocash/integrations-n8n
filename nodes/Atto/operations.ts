@@ -905,17 +905,20 @@ function reachedToHeight(
 	return (lastHeights.get(address.value) ?? -1n) >= BigInt(request.toHeight ?? MAX_ACCOUNT_HEIGHT);
 }
 
+type StreamEmitter = (item: IDataObject, completed?: (success: boolean) => void) => void;
+
 function resumeOnActivation(
 	data: IDataObject,
 	request: AttoStreamRequest,
 	nodeUrl: string,
 	heights: Map<string, bigint>,
-	emit: (item: IDataObject) => void,
+	emit: StreamEmitter,
+	isActive: () => boolean,
 ): (item: IDataObject) => void {
 	// A URL may contain credentials. Store only its digest, and don't share a
 	// cursor across nodes, event types or different starting heights.
 	const scope = createHash('sha256')
-		.update(JSON.stringify([nodeUrl, request.event, request.fromHeight ?? '1']))
+		.update(JSON.stringify(['completed', nodeUrl, request.event, request.fromHeight ?? '1']))
 		.digest('hex');
 	const addresses = requiredStreamAddresses(request).map((address) => address.value);
 	const saved = data.attoCursor as IDataObject | undefined;
@@ -930,25 +933,35 @@ function resumeOnActivation(
 			}
 		}
 	}
+	const confirmed = Object.fromEntries(Array.from(heights, ([address, height]) => [address, height.toString()]));
+	const progress = new Map(addresses.map((address) => [address, {
+		// Each unfinished run holds the preceding dispatched position. Completed
+		// runs can be dropped immediately, even when an earlier run hangs.
+		pending: new Map<bigint, bigint>(),
+		limit: MAX_ACCOUNT_HEIGHT,
+	}]));
 	return (item) => {
-		const entries: IDataObject = {};
-		for (const address of addresses) {
-			const height = heights.get(address);
-			if (height !== undefined) entries[address] = height.toString();
-		}
-		entries[String(item.address)] = String(item.height);
-		// n8n starts saving static data inside emit, before the workflow runs.
-		const previous = data.attoCursor;
-		data.attoCursor = { scope, heights: entries };
-		let emitted = false;
+		const address = String(item.address);
+		const state = progress.get(address);
+		const height = BigInt(String(item.height));
+		if (!state || height > state.limit) return emit(item);
+		const previous = heights.get(address) ?? 0n;
+		state.pending.set(height, previous);
+		let dispatched = false;
 		try {
-			emit(item);
-			emitted = true;
+			emit(item, (success) => {
+				if (!isActive() || !state.pending.delete(height)) return;
+				if (!success && previous < state.limit) state.limit = previous;
+				const first = state.pending.values().next();
+				const prefix = first.done ? (heights.get(address) ?? height) : first.value;
+				const safe = prefix < state.limit ? prefix : state.limit;
+				if (safe <= BigInt(confirmed[address] ?? '0')) return;
+				confirmed[address] = safe.toString();
+				data.attoCursor = { scope, heights: { ...confirmed } };
+			});
+			dispatched = true;
 		} finally {
-			if (!emitted) {
-				if (previous === undefined) delete data.attoCursor;
-				else data.attoCursor = previous;
-			}
+			if (!dispatched) state.pending.delete(height);
 		}
 	};
 }
@@ -958,7 +971,7 @@ export async function startAttoEventStream(
 	event: AttoTriggerEvent,
 	parameters: AttoParameters,
 	credentialData: ICredentialDataDecryptedObject | undefined,
-	onEvent: (item: IDataObject) => void,
+	onEvent: StreamEmitter,
 	runtime: AttoStreamRuntime = DEFAULT_STREAM_RUNTIME,
 ): Promise<AttoEventStream> {
 	const value = credentials(credentialData);
@@ -969,9 +982,10 @@ export async function startAttoEventStream(
 	const tracksHeights =
 		(event === 'transaction' || event === 'accountEntry') &&
 		(request.route === 'publicKey' || request.route === 'addresses');
+	let closed = false;
 	const emitAtHeight =
 		tracksHeights && parameters.resumeOnActivation === true && context.getMode() === 'trigger'
-			? resumeOnActivation(context.getWorkflowStaticData('node'), request, nodeUrl, lastHeights, onEvent)
+			? resumeOnActivation(context.getWorkflowStaticData('node'), request, nodeUrl, lastHeights, onEvent, () => !closed)
 			: onEvent;
 	const complete = () => tracksHeights &&
 		requiredStreamAddresses(request).every((address) => reachedToHeight(request, address, lastHeights));
@@ -980,7 +994,6 @@ export async function startAttoEventStream(
 	let reconnectTimer: unknown;
 	let reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
 	let generation = 0;
-	let closed = false;
 
 	const scheduleReconnect = () => {
 		if (closed || activeController || reconnectTimer !== undefined) return;

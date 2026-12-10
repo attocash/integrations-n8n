@@ -596,7 +596,10 @@ test('opted-in account-entry triggers resume independently after reactivation', 
 			'accountEntry',
 			{ queryMode: 'manual', addresses: addresses.join(','), resumeOnActivation: true },
 			{ nodeUrl: 'http://localhost' },
-			(item) => emitted.push(item.height),
+			(item, completed) => {
+				emitted.push(item.height);
+				queueMicrotask(() => completed(true));
+			},
 			fake.runtime,
 		);
 		return { stream, subscription: fake.subscriptions[0] };
@@ -625,7 +628,40 @@ test('opted-in account-entry triggers resume independently after reactivation', 
 	}
 });
 
-test('a production trigger checkpoints at emit; manual runs and new ranges start independently', async () => {
+test('out-of-order runs preserve each address\'s successful prefix, including across failures and close', async () => {
+	const [a, b] = [PUBLIC_KEY, OTHER_PUBLIC_KEY].map((key) => addressFromPublicKey(key).value);
+	const saved = {};
+	const completions = new Map();
+	const fake = fakeRuntime();
+	const stream = await startAttoEventStream(
+		{ getWorkflowStaticData: () => saved, getMode: () => 'trigger' }, 'accountEntry',
+		{ queryMode: 'manual', addresses: [a, b].join(','), resumeOnActivation: true },
+		{ nodeUrl: 'http://localhost' },
+		(item, completed) => completions.set(item.address + item.height, completed), fake.runtime,
+	);
+	try {
+		for (const height of ['1', '2', '3', '4']) fake.subscriptions[0].emit({ ...ACCOUNT_ENTRY, height });
+		fake.subscriptions[0].emit({ ...ACCOUNT_ENTRY, publicKey: OTHER_PUBLIC_KEY, height: '1' });
+		await delay(0);
+		completions.get(a + '2')(true);
+		assert.equal(saved.attoCursor, undefined);
+		completions.get(b + '1')(true);
+		assert.deepEqual(saved.attoCursor.heights, { [b]: '1' });
+		completions.get(a + '1')(true);
+		assert.deepEqual(saved.attoCursor.heights, { [b]: '1', [a]: '2' });
+		completions.get(a + '3')(false);
+		completions.get(a + '4')(true);
+		assert.equal(saved.attoCursor.heights[a], '2');
+		fake.subscriptions[0].emit({ ...ACCOUNT_ENTRY, publicKey: OTHER_PUBLIC_KEY, height: '2' });
+		await delay(0);
+	} finally {
+		await stream.close();
+	}
+	completions.get(b + '2')(true);
+	assert.equal(saved.attoCursor.heights[b], '1');
+});
+
+test('production emissions flush only earlier successes; manual runs and new ranges start independently', async () => {
 	const { Workflow } = createRequire(import.meta.url)('n8n-workflow');
 	const trigger = new AttoTrigger();
 	const address = addressFromPublicKey(PUBLIC_KEY).value;
@@ -655,14 +691,26 @@ test('a production trigger checkpoints at emit; manual runs and new ranges start
 			helpers: {
 				httpRequest: async ({ url }) => {
 					from = new URL(url).searchParams.get('fromHeight');
-					return Readable.from([JSON.stringify({ ...ACCOUNT_ENTRY, height }) + '\n']);
+					const next = (BigInt(height) + 1n).toString();
+					async function* entries() {
+						yield JSON.stringify({ ...ACCOUNT_ENTRY, height }) + '\n';
+						await delay(0);
+						yield JSON.stringify({ ...ACCOUNT_ENTRY, height: next }) + '\n';
+					}
+					return Readable.from(entries());
+				},
+				createDeferredPromise() {
+					let resolve;
+					const promise = new Promise((done) => { resolve = done; });
+					return { promise, resolve };
 				},
 			},
-			emit() {
+			emit(_items, _response, done) {
 				stored = JSON.parse(JSON.stringify(workflow.staticData));
+				done?.resolve({ status: 'success' });
 			},
 		});
-		await delay(0);
+		await delay(20);
 		await stream.closeFunction();
 		return from;
 	}
@@ -687,8 +735,9 @@ test('a synchronous emission failure leaves the transaction eligible for retry',
 		'transaction',
 		{ queryMode: 'manual', addresses: address, resumeOnActivation: true },
 		{ nodeUrl: 'http://localhost' },
-		() => {
+		(_item, completed) => {
 			if (++attempts === 1) throw new Error('emit failed');
+			queueMicrotask(() => completed(true));
 		},
 		fake.runtime,
 	);
