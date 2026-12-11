@@ -72,6 +72,7 @@ export type AttoHttpStreamRequest = {
 };
 
 const DEFAULT_STREAM_TIMEOUT_MS = 5000;
+const MAX_READ_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_PUBLISH_TIMEOUT_MS = 60000;
 const INITIAL_RECONNECT_DELAY_MS = 1000;
 const MAX_RECONNECT_DELAY_MS = 30000;
@@ -413,7 +414,12 @@ function streamLimits(parameters: AttoParameters): { maxItems: number; timeoutMs
 }
 
 function readTimeoutMs(parameters: AttoParameters): number {
-	return positiveInteger(parameters.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS, 'Timeout');
+	const timeoutMs = positiveInteger(parameters.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS, 'Timeout');
+	// Node schedules values above this limit as a 1ms timer.
+	if (timeoutMs > MAX_READ_TIMEOUT_MS) {
+		throw new Error(`Timeout must be at most ${MAX_READ_TIMEOUT_MS} milliseconds`);
+	}
+	return timeoutMs;
 }
 
 function heightRange(parameters: AttoParameters): { fromHeight: string; toHeight?: string } {
