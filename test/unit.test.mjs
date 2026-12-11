@@ -369,6 +369,29 @@ test('a finite read stops at its deadline and keeps entries collected so far', a
 	assert.deepEqual(result.map((item) => item.height), ['1']);
 });
 
+test('finite reads reject timeouts above the Node timer limit before sending a request', async () => {
+	const maximumTimeout = 2_147_483_647;
+	const requests = [];
+	const context = {
+		helpers: {
+			httpRequest: async function* (options) {
+				requests.push(options);
+			},
+		},
+	};
+	const credentials = { nodeUrl: 'http://localhost' };
+
+	await assert.rejects(executeAttoOperation(context, 'getAccountEntries', {
+		queryMode: 'all', timeoutMs: maximumTimeout + 1,
+	}, credentials), /Timeout must be at most 2147483647 milliseconds/);
+	assert.equal(requests.length, 0);
+
+	assert.deepEqual(await executeAttoOperation(context, 'getAccountEntries', {
+		queryMode: 'all', timeoutMs: maximumTimeout,
+	}, credentials), []);
+	assert.equal(requests[0].timeout, maximumTimeout);
+});
+
 const receivableMinimumCases = [
 	{ label: 'numeric raw', minAmount: 7, minAmountUnit: 'RAW', expected: '7' },
 	{ label: 'numeric ATTO', minAmount: 0.125, minAmountUnit: 'ATTO', expected: '125000000' },
