@@ -111,6 +111,8 @@ Triggers use Atto's NDJSON endpoints. When a stream closes or fails, the node re
 
 To resume after a workflow restart, enable **Resume on Reactivation** on an address-filtered Transaction or Account Entry trigger. After a successful workflow run, the trigger advances that address's checkpoint through the last uninterrupted sequence of successful runs. A failed or unfinished lower event keeps its place even if later runs succeed. Other addresses advance independently. On activation the trigger requests the next height after each saved checkpoint. New addresses start at **From Height**.
 
+The trigger uses the workflow's result in n8n, not confirmation of a downstream write. If a node uses **On Error → Continue**, n8n can mark the run successful and the trigger can advance past an event whose write failed. For a required write, use **Stop Workflow** or route the node's error output to [Stop And Error](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.stopanderror/) if the error branch cannot complete the write.
+
 Completion updates n8n's in-memory static data. The next production emission lets n8n save it. A restart before that save can replay a successful event, including the final event in a bounded range. Deduplicate downstream writes by address and height. Manual tests and runs with the option off ignore the saved positions. Changing the node URL, event or **From Height** starts a separate range. Checkpoints created by the earlier pre-release implementation are ignored because they may include unsuccessful runs.
 
 ## Example workflows
