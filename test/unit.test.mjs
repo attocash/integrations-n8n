@@ -694,6 +694,75 @@ test('node descriptions keep triggers out of AI tools without raw-output or poll
 	assert.equal(typeof trigger.trigger, 'function');
 });
 
+test('stream reads evaluate only the filters selected for each input item', async () => {
+	const atto = new Atto();
+	const address = addressFromPublicKey('11'.repeat(32)).value;
+	for (const [resource, operation, path] of [
+		['transaction', 'getTransactions', '/transactions/stream'],
+		['accountEntry', 'getAccountEntries', '/accounts/entries/stream'],
+	]) {
+		const node = {
+			id: 'read', name: 'Atto', type: atto.description.name, typeVersion: 1, position: [0, 0],
+			parameters: {
+				resource, operation, queryMode: '={{ $json.mode }}',
+				addresses: address, fromHeight: '7', hash: '={{ $("Missing").first().json.hash }}',
+			},
+		};
+		const workflow = new Workflow({
+			nodes: [node], connections: {}, active: false, nodeTypes: { getByNameAndVersion: () => atto },
+		});
+		const items = ['all', 'manual', 'hash'].map((mode) => ({ json: { mode } }));
+		const urls = [];
+		const [output] = await atto.execute.call({
+			getInputData: () => items,
+			getNode: () => node,
+			getCredentials: async () => ({ nodeUrl: 'https://node.example' }),
+			getNodeParameter: (name, index, fallback) => workflow.expression.getParameterValue(
+				node.parameters[name] ?? fallback, null, 0, index, node.name, items, 'manual', {},
+			),
+			continueOnFail: () => true,
+			helpers: {
+				httpRequest: async ({ url }) => {
+					urls.push(new URL(url));
+					return Readable.from([]);
+				},
+			},
+		});
+		assert.equal(urls.length, 2);
+		assert.equal(urls[0].pathname, path);
+		assert.equal(urls[1].searchParams.get('fromHeight'), '7');
+		assert.equal(output.length, 1);
+		assert.deepEqual(output[0].pairedItem, { item: 2 });
+		assert.match(output[0].json.error, /Referenced node doesn't exist/);
+	}
+});
+
+test('a credentials-based receivable lookup ignores the manual address expression', async () => {
+	const atto = new Atto();
+	const params = { resource: 'receivable', operation: 'getReceivables', addressSource: 'credentials' };
+	const requests = [];
+	await atto.execute.call({
+		getInputData: () => [{ json: {} }],
+		getNode: () => ({ name: 'Atto', type: atto.description.name, typeVersion: 1, parameters: params }),
+		getCredentials: async () => ({
+			nodeUrl: 'https://node.example', walletMaterialType: 'mnemonic', walletSecret: (await AttoMnemonic.generate()).phrase,
+		}),
+		getNodeParameter: (name, _index, fallback) => {
+			assert.notEqual(name, 'addresses');
+			return params[name] ?? fallback;
+		},
+		continueOnFail: () => false,
+		helpers: {
+			httpRequest: async ({ body }) => {
+				requests.push(JSON.parse(body));
+				return Readable.from([]);
+			},
+		},
+	});
+	assert.equal(requests.length, 1);
+	assert.match(requests[0].addresses[0], /^atto:\/\//);
+});
+
 test('trigger uses only the parameters of the resolved stream mode', async () => {
 	const trigger = new AttoTrigger();
 	const node = {
