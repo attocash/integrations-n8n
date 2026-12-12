@@ -7,7 +7,7 @@ import {
 	type INodeType,
 	type INodeTypeDescription,
 } from 'n8n-workflow';
-import { executeAttoOperation, type AttoOperation } from './operations';
+import { addressSource, executeAttoOperation, queryMode, type AttoOperation, type AttoParameters } from './operations';
 
 type AttoParameterName =
 	| 'secretSource'
@@ -38,11 +38,11 @@ const OPERATION_PARAMETER_NAMES: Record<AttoOperation, readonly AttoParameterNam
 	deriveAddress: SECRET_PARAMETER_NAMES,
 	deriveAccount: SECRET_PARAMETER_NAMES,
 	getAccount: ['address'],
-	getReceivables: ['addressSource', 'addresses', 'minAmount', 'minAmountUnit', 'maxItems', 'timeoutMs'],
-	getTransactions: ['queryMode', 'addresses', 'hash', 'fromHeight', 'toHeight', 'maxItems', 'timeoutMs'],
+	getReceivables: ['addressSource', 'minAmount', 'minAmountUnit', 'maxItems', 'timeoutMs'],
+	getTransactions: ['queryMode', 'maxItems', 'timeoutMs'],
 	sendTransaction: [...SECRET_PARAMETER_NAMES, 'destinationAddress', 'amount', 'amountUnit', 'timeoutMs'],
 	receivePending: [...SECRET_PARAMETER_NAMES, 'representativeAddress', 'timeoutMs'],
-	getAccountEntries: ['queryMode', 'addresses', 'hash', 'fromHeight', 'toHeight', 'maxItems', 'timeoutMs'],
+	getAccountEntries: ['queryMode', 'maxItems', 'timeoutMs'],
 	changeRepresentative: [...SECRET_PARAMETER_NAMES, 'representativeAddress'],
 };
 
@@ -101,6 +101,26 @@ const AMOUNT_UNITS = [
 function defaultParameterValue(name: AttoParameterName, operation: AttoOperation): string | number | boolean {
 	if (name === 'timeoutMs' && PUBLISH_OPERATIONS.includes(operation)) return 60000;
 	return DEFAULT_PARAMETER_VALUES[name];
+}
+
+function operationParameters(context: IExecuteFunctions, operation: AttoOperation, itemIndex: number): AttoParameters {
+	const read = (name: AttoParameterName) => context.getNodeParameter(name, itemIndex, defaultParameterValue(name, operation));
+	const parameters: AttoParameters = {};
+	for (const name of OPERATION_PARAMETER_NAMES[operation] ?? []) parameters[name] = read(name);
+
+	// A mode expression can select different filters for each input item.
+	if (operation === 'getReceivables') {
+		if (addressSource(parameters.addressSource, false) === 'manual') parameters.addresses = read('addresses');
+	} else if (operation === 'getTransactions' || operation === 'getAccountEntries') {
+		const mode = queryMode(parameters.queryMode);
+		if (mode === 'hash') parameters.hash = read('hash');
+		if (mode === 'manual') parameters.addresses = read('addresses');
+		if (mode === 'manual' || mode === 'credentials') {
+			parameters.fromHeight = read('fromHeight');
+			parameters.toHeight = read('toHeight');
+		}
+	}
+	return parameters;
 }
 
 export class Atto implements INodeType {
@@ -648,12 +668,7 @@ export class Atto implements INodeType {
 				const resource = this.getNodeParameter('resource', itemIndex, 'address') as AttoResource;
 				const defaultOperation = DEFAULT_OPERATION_BY_RESOURCE[resource] ?? 'deriveAddress';
 				const operation = this.getNodeParameter('operation', itemIndex, defaultOperation) as AttoOperation;
-				const parameters = Object.fromEntries(
-					(OPERATION_PARAMETER_NAMES[operation] ?? []).map((name) => [
-						name,
-						this.getNodeParameter(name, itemIndex, defaultParameterValue(name, operation)) as unknown,
-					]),
-				);
+				const parameters = operationParameters(this, operation, itemIndex);
 				if (operation === 'receivePending') parameters.inputItem = items[itemIndex].json;
 				// Local address derivation also works without configured credentials.
 				const credentials = await this.getCredentials('attoApi', itemIndex).catch(() => undefined);
