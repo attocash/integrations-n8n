@@ -24,6 +24,10 @@ Use **Receivable > Get** to collect receivable entries for the credentials-deriv
 
 Use **Transaction > Get** to fetch a transaction by hash or collect a bounded transaction stream for the credentials-derived address, manual addresses, or all transactions.
 
+To match a credit to a particular Send, compare the full Send hash with `sendHash` on the receiving account's Open or Receive. `hash` identifies the Open or Receive itself. Two payments from the same sender for the same amount can have different Send hashes.
+
+**Transaction > Get** and **Atto Trigger** transaction events return `sendHash` only for Open and Receive blocks. The genesis Open has an all-zero `sendHash`, not a payment. Query Mode **Hash** still looks up a transaction by its own `hash`.
+
 ## Account Entry: Get
 
 Use **Account Entry > Get** to fetch an account entry by hash or collect a bounded account-entry stream for the credentials-derived address, manual addresses, or all account entries.
@@ -45,7 +49,7 @@ Use decimal text in **Amount** or **Minimum Amount** when every raw unit must be
 
 ## Receivable: Receive
 
-Use **Receivable > Receive** with a signing wallet, Node Base URL, and Worker Base URL after an **Atto Trigger** receivable event or **Receivable > Get** node. The receiving address is derived from the wallet secret and key index. The node publishes the receive and returns the transaction hash, amount, and the receiving account's representative address.
+Use **Receivable > Receive** with a signing wallet, Node Base URL, and Worker Base URL after an **Atto Trigger** receivable event or **Receivable > Get** node. The receiving address is derived from the wallet secret and key index. The node publishes the receive and returns the transaction hash, amount, and the receiving account's representative address. The input receivable's `hash` becomes `sendHash` in the result.
 
 **Representative Address** sets the representative when the receive opens an account. Leave it empty to use the receiving address itself. The node validates any supplied address before receiving. Leave the field blank for an open account, which keeps its current representative. Use **Representative > Change** to update it.
 

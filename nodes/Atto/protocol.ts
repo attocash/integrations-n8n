@@ -8,9 +8,11 @@ import {
 	AttoBlock as CommonsBlock,
 	AttoHash,
 	AttoMnemonic,
+	AttoOpenBlock,
 	AttoPrivateKey,
 	AttoPublicKey,
 	AttoReceivable as CommonsReceivable,
+	AttoReceiveBlock,
 	AttoTransaction as CommonsTransaction,
 	AttoUnit,
 	AttoWork,
@@ -346,9 +348,13 @@ export function transactionOutput(
 	status?: string,
 ): IDataObject {
 	const model = transactionModel(transaction);
+	const { block } = model;
 	return {
 		...(status ? { status } : {}),
 		hash: model.hash.toString(),
+		...(block instanceof AttoOpenBlock || block instanceof AttoReceiveBlock
+			? { sendHash: block.sendHash.toString() }
+			: {}),
 		address: model.address.value,
 		height: model.height.toString(),
 	};
