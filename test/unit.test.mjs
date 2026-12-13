@@ -30,6 +30,7 @@ import {
 	parseAddress,
 	parseAmount,
 	parseAttoJson,
+	streamEventOutput,
 } from '../dist/nodes/Atto/protocol.js';
 
 test('derives the same mnemonic key and address as Atto Commons', async () => {
@@ -73,7 +74,7 @@ test('derives a private-key address without returning the secret', async () => {
 	assert.doesNotMatch(JSON.stringify(result), new RegExp(privateKeyHex));
 });
 
-test('serializes every Atto block type with hashes matching Atto Commons', () => {
+function exampleBlocks() {
 	const common = {
 		network: 'LOCAL',
 		version: 0,
@@ -84,7 +85,7 @@ test('serializes every Atto block type with hashes matching Atto Commons', () =>
 	};
 	const previous = '0AF0F63BFE4DBC588F95FC3B154DE848AA9A5DD5604BAC99AE9E21C5EA8B4F64';
 	const otherPublicKey = '0C400961629D759176F009249A33899440900ABCE275F6C5C01C6F7F37A2C59A';
-	const blocks = [
+	return [
 		{
 			...common,
 			type: 'OPEN',
@@ -119,14 +120,38 @@ test('serializes every Atto block type with hashes matching Atto Commons', () =>
 			representativePublicKey: otherPublicKey,
 		},
 	];
+}
 
+test('serializes every Atto block type with hashes matching Atto Commons', () => {
 	const expectedHashes = [
 		'0ECEF1E379CB300961966CF96DA4C95BD3AADEEED7DA109160BD3951695A37F0',
 		'729C468816C5570A9C4D51150E24EFB5F4E8C440AEB7033CC0BE3086AAF54A98',
 		'B3507515BD5399EE4788AD8396C070521BF6A767227AFF71DA679695A8FCA90C',
 		'D8BE2F658BAA4B2E96C19915225F2264FFE7A0E48D263DF716E4765E5B6EA339',
 	];
-	assert.deepEqual(blocks.map(blockHash), expectedHashes);
+	assert.deepEqual(exampleBlocks().map(blockHash), expectedHashes);
+});
+
+test('transaction lookups and trigger events expose the source Send only for Open and Receive', async () => {
+	const [open, receive, send, change] = exampleBlocks();
+	// The source Send is not the previous transaction on the receiving account.
+	receive.sendHash = 'AB'.repeat(32);
+	for (const block of [open, receive, send, change]) {
+		const hash = blockHash(block);
+		const transaction = { block, signature: '00'.repeat(64), work: '00'.repeat(8) };
+		const expected = {
+			hash,
+			address: addressFromPublicKey(block.publicKey).value,
+			height: block.height ?? '1',
+			...(block.sendHash ? { sendHash: block.sendHash } : {}),
+		};
+		const context = { helpers: { httpRequest: async () => JSON.stringify(transaction) } };
+		const result = await executeAttoOperation(context, 'getTransactions', {
+			queryMode: 'hash', hash,
+		}, { nodeUrl: 'http://localhost' });
+		assert.deepEqual(result, [expected]);
+		assert.deepEqual(streamEventOutput('transaction', transaction), expected);
+	}
 });
 
 test('preserves protocol-sized integers while parsing API JSON', () => {
@@ -310,6 +335,7 @@ test('a receive reports the representative that is actually in effect', async ()
 			representativeAddress: input, inputItem: { receivable },
 		}, credentials);
 		assert.equal(result.representativeAddress, expected);
+		assert.equal(result.sendHash, receivable.hash);
 	}
 });
 
