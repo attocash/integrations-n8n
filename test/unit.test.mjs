@@ -344,21 +344,47 @@ test('transaction hash lookups pass the configured timeout to n8n', async () => 
 	assert.equal(result[0].height, '2');
 });
 
+const streamEntry = {
+	hash: 'AB'.repeat(32), algorithm: 'V1', publicKey: '11'.repeat(32), height: '1',
+	blockType: 'OPEN', subjectAlgorithm: 'V1', subjectPublicKey: '22'.repeat(32),
+	previousBalance: '0', balance: '100', timestamp: 1705517157478,
+};
+
+test('a reset during a finite read is not an empty or partial success', async (t) => {
+	for (const queryMode of ['hash', 'all']) {
+		await t.test(queryMode, async () => {
+			const context = {
+				getNode: () => ({ name: 'Atto', type: '@attocash/n8n-nodes-atto.atto', typeVersion: 1, parameters: {} }),
+				helpers: {
+					httpRequest: async function* ({ abortSignal }) {
+						if (queryMode === 'all') yield `${JSON.stringify(streamEntry)}\n`;
+						yield '{"hash":"';
+						assert.equal(abortSignal.aborted, false);
+						throw Object.assign(new Error('aborted'), { code: 'ECONNRESET' });
+					},
+				},
+			};
+			await assert.rejects(executeAttoOperation(context, 'getAccountEntries', {
+				queryMode, hash: streamEntry.hash, maxItems: 3,
+			}, { nodeUrl: 'http://localhost' }), {
+				name: 'NodeApiError',
+				message: /Atto API stream failed: GET \/accounts\/entries\//,
+				description: /ECONNRESET/,
+			});
+		});
+	}
+});
+
 test('a finite read stops at its deadline and keeps entries collected so far', async () => {
-	const entry = {
-		hash: 'AB'.repeat(32), algorithm: 'V1', publicKey: '11'.repeat(32), height: '1',
-		blockType: 'OPEN', subjectAlgorithm: 'V1', subjectPublicKey: '22'.repeat(32),
-		previousBalance: '0', balance: '100', timestamp: 1705517157478,
-	};
 	let streamSignal;
 	const context = {
 		helpers: {
 			// Model a helper that returns immediately once the response headers arrive.
 			httpRequest: async function* ({ abortSignal }) {
 				streamSignal = abortSignal;
-				yield `${JSON.stringify(entry)}\n`;
+				yield `${JSON.stringify(streamEntry)}\n`;
 				await delay(300, undefined, { signal: abortSignal });
-				yield `${JSON.stringify({ ...entry, hash: 'CD'.repeat(32), height: '2' })}\n`;
+				yield `${JSON.stringify({ ...streamEntry, hash: 'CD'.repeat(32), height: '2' })}\n`;
 			},
 		},
 	};

@@ -319,8 +319,15 @@ async function requestStream(
 		if (pending.trim() && items.length < request.maxItems) items.push(parseAttoJson(pending) as IDataObject);
 		return items;
 	} catch (error) {
-		if (controller.signal.aborted || isExpectedStreamEnd(error)) return items;
-		throw apiError(context, error, `Atto API stream failed: ${request.method} /${request.path}`);
+		if (controller.signal.aborted) return items;
+		const message = `Atto API stream failed: ${request.method} /${request.path}`;
+		// Node can report a truncated response as 'aborted'. Check the code before matching text.
+		if (error && typeof error === 'object' && 'code' in error && error.code === 'ECONNRESET') {
+			// Publication also uses this helper. Avoid n8n's generic advice to retry immediately.
+			throw apiError(context, { message: 'Connection reset before the stream finished (ECONNRESET)' }, message);
+		}
+		if (isExpectedStreamEnd(error)) return items;
+		throw apiError(context, error, message);
 	} finally {
 		deadline.abort();
 	}
