@@ -725,6 +725,119 @@ test('production emissions flush only earlier successes; manual runs and new ran
 	assert.equal(await activate({ nodeUrl: 'https://other.example', fromHeight: '10' }), '10');
 });
 
+const UPGRADE_HEIGHT = '9007199254740993';
+const UPGRADE_NEXT = '9007199254740994';
+const UPGRADE_LAST = '9007199254740995';
+const UPGRADE_URL = 'https://node.example';
+
+async function activateUpgradeTrigger({ addresses, staticData = {}, entries = [], failedHeight, waitForReconnect = false }) {
+	const { Workflow } = createRequire(import.meta.url)('n8n-workflow');
+	const trigger = new AttoTrigger();
+	const parameters = {
+		event: 'accountEntry', queryMode: 'manual', addresses,
+		fromHeight: UPGRADE_HEIGHT, toHeight: UPGRADE_LAST, resumeOnActivation: true,
+	};
+	const node = {
+		name: 'Atto Trigger', type: '@attocash/n8n-nodes-atto.attoTrigger', typeVersion: 1, parameters,
+	};
+	const workflow = new Workflow({
+		nodes: [node], connections: {}, active: true, staticData: JSON.parse(JSON.stringify(staticData)),
+		nodeTypes: { getByNameAndVersion: () => trigger },
+	});
+	const requests = [];
+	const emitted = [];
+	let resolveDrained;
+	const drained = new Promise((resolve) => { resolveDrained = resolve; });
+	const stream = await trigger.trigger.call({
+		getCredentials: async () => ({ nodeUrl: UPGRADE_URL }),
+		getNodeParameter: (name, fallback) => parameters[name] ?? fallback,
+		getNode: () => node,
+		getMode: () => 'trigger',
+		getWorkflowStaticData: (type) => workflow.getStaticData(type, node),
+		helpers: {
+			httpRequest: async ({ method, url, body }) => {
+				requests.push({ method, url, body: body === undefined ? undefined : JSON.parse(body) });
+				return (async function* () {
+					try {
+						for (const entry of entries) yield `${JSON.stringify(entry)}\n`;
+					} finally {
+						resolveDrained();
+					}
+				})();
+			},
+			createDeferredPromise() {
+				let resolve;
+				const promise = new Promise((done) => { resolve = done; });
+				return { promise, resolve };
+			},
+		},
+		emit([[{ json }]], _response, done) {
+			emitted.push({ address: json.address, height: json.height, tracked: Boolean(done) });
+			done?.resolve({ status: json.height === failedHeight ? 'error' : 'success' });
+		},
+	});
+	try {
+		if (requests.length) await drained;
+		// Allow deferred workflow completions and the connection's finally block to settle.
+		await delay(waitForReconnect ? 1100 : 0);
+		return { requests, emitted, staticData: JSON.parse(JSON.stringify(workflow.staticData)) };
+	} finally {
+		await stream.closeFunction();
+	}
+}
+
+// Captured from AttoTrigger.trigger at release 0b4465824e22708a1e4e8ed366b5c6f3d9f34415:
+// one POST containing three aliases of the same address, with the first workflow
+// run successful and the next failed, then a JSON round trip of Workflow.staticData.
+const LEGACY_UPGRADE_STATIC_DATA = {
+	'node:Atto Trigger': {
+		attoCursor: {
+			scope: 'f51b64a42131dc3d814622498e90ecd6d1482f4d14999af8b25b635763c72828',
+			heights: {
+				'atto://abc3hnmmeymblahov7axsecg2vhoykcux5kquii6enrhmedx2zmqzgttv633e': UPGRADE_HEIGHT,
+			},
+		},
+	},
+};
+
+test('deduplicated manual aliases resume a legacy POST cursor through GET', { timeout: 5000 }, async () => {
+	const first = addressFromPublicKey(PUBLIC_KEY);
+	const addresses = `${first.value}, ${first.path.toUpperCase()}\n${first.value.toUpperCase()}`;
+	const resumed = await activateUpgradeTrigger({
+		addresses, staticData: LEGACY_UPGRADE_STATIC_DATA, waitForReconnect: true,
+		entries: [UPGRADE_HEIGHT, UPGRADE_NEXT, UPGRADE_NEXT, UPGRADE_LAST, UPGRADE_LAST]
+			.map((height) => ({ ...ACCOUNT_ENTRY, height })),
+	});
+	assert.deepEqual(resumed.requests, [{
+		method: 'GET', url: `${UPGRADE_URL}/accounts/${PUBLIC_KEY}/entries/stream?fromHeight=${UPGRADE_NEXT}&toHeight=${UPGRADE_LAST}`,
+		body: undefined,
+	}]);
+	assert.deepEqual(resumed.emitted, [UPGRADE_NEXT, UPGRADE_LAST].map((height) => ({
+		address: first.value, height, tracked: true,
+	})));
+	const cursor = resumed.staticData['node:Atto Trigger'].attoCursor;
+	assert.equal(cursor.scope, LEGACY_UPGRADE_STATIC_DATA['node:Atto Trigger'].attoCursor.scope);
+	assert.deepEqual(cursor.heights, { [first.value]: UPGRADE_LAST });
+	const completed = await activateUpgradeTrigger({ addresses, staticData: resumed.staticData });
+	assert.deepEqual(completed.requests, []);
+	assert.deepEqual(completed.emitted, []);
+	assert.deepEqual(completed.staticData, resumed.staticData);
+});
+
+test('deduplicated manual aliases retain independent POST resume ranges for distinct accounts', { timeout: 5000 }, async () => {
+	const first = addressFromPublicKey(PUBLIC_KEY);
+	const second = addressFromPublicKey(OTHER_PUBLIC_KEY);
+	const addresses = `${first.value}, ${first.path.toUpperCase()}\n${second.value}\n${second.path.toUpperCase()}`;
+	const resumed = await activateUpgradeTrigger({ addresses, staticData: LEGACY_UPGRADE_STATIC_DATA });
+	assert.deepEqual(resumed.requests, [{
+		method: 'POST', url: `${UPGRADE_URL}/accounts/entries/stream`, body: { search: [
+			{ address: first.value, fromHeight: UPGRADE_NEXT, toHeight: UPGRADE_LAST },
+			{ address: second.value, fromHeight: UPGRADE_HEIGHT, toHeight: UPGRADE_LAST },
+		] },
+	}]);
+	assert.deepEqual(resumed.staticData, LEGACY_UPGRADE_STATIC_DATA);
+});
+
 test('a synchronous emission failure leaves the transaction eligible for retry', async () => {
 	const fake = fakeRuntime();
 	const address = addressFromPublicKey(PUBLIC_KEY).value;
