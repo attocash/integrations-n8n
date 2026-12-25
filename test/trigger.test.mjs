@@ -865,6 +865,57 @@ test('stops reconnecting after the requested last account height is emitted', as
 	}
 });
 
+test('ends a bounded transaction stream at the final height without waiting for EOF', async () => {
+	const fake = fakeRuntime();
+	const output = [];
+	const stream = await startAttoEventStream(
+		{},
+		'transaction',
+		{ queryMode: 'manual', addresses: addressFromPublicKey(PUBLIC_KEY).value, fromHeight: '2', toHeight: '2' },
+		{ nodeUrl: 'http://localhost' },
+		(item) => output.push(item.height),
+		fake.runtime,
+	);
+	try {
+		const subscription = fake.subscriptions[0];
+		subscription.emit(TRANSACTION);
+		await delay(0);
+		assert.deepEqual(output, ['2']);
+		assert.equal(subscription.signal.aborted, true);
+		assert.equal(fake.timers.length, 0);
+	} finally {
+		await stream.close();
+	}
+});
+
+test('keeps only in-range entries until every address reaches the final height', async () => {
+	const fake = fakeRuntime();
+	const addresses = [PUBLIC_KEY, OTHER_PUBLIC_KEY].map((key) => addressFromPublicKey(key).value);
+	const output = [];
+	const stream = await startAttoEventStream(
+		{},
+		'accountEntry',
+		{ queryMode: 'manual', addresses: addresses.join(','), fromHeight: '2', toHeight: '2' },
+		{ nodeUrl: 'http://localhost' },
+		(item) => output.push([item.address, item.height]),
+		fake.runtime,
+	);
+	try {
+		const subscription = fake.subscriptions[0];
+		subscription.emit(ACCOUNT_ENTRY, { ...ACCOUNT_ENTRY, height: '2' }, { ...ACCOUNT_ENTRY, height: '3' });
+		await delay(0);
+		assert.deepEqual(output, [[addresses[0], '2']]);
+		assert.equal(subscription.signal.aborted, false);
+		subscription.emit({ ...ACCOUNT_ENTRY, publicKey: OTHER_PUBLIC_KEY, height: '2' });
+		await delay(0);
+		assert.deepEqual(output, [[addresses[0], '2'], [addresses[1], '2']]);
+		assert.equal(subscription.signal.aborted, true);
+		assert.equal(fake.timers.length, 0);
+	} finally {
+		await stream.close();
+	}
+});
+
 test('omits completed addresses when reconnecting a bounded account-entry stream', async () => {
 	const fake = fakeRuntime();
 	const addresses = [PUBLIC_KEY, OTHER_PUBLIC_KEY].map((key) => addressFromPublicKey(key).value);

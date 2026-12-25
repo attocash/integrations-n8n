@@ -999,6 +999,8 @@ export async function startAttoEventStream(
 	requestHeaders(value, 'application/x-ndjson');
 	const request = await attoStreamRequest(event, parameters, credentialData);
 	const lastHeights = new Map<string, bigint>();
+	const fromHeight = BigInt(request.fromHeight ?? '1');
+	const toHeight = BigInt(request.toHeight ?? MAX_ACCOUNT_HEIGHT);
 	const tracksHeights =
 		(event === 'transaction' || event === 'accountEntry') &&
 		(request.route === 'publicKey' || request.route === 'addresses');
@@ -1054,10 +1056,12 @@ export async function startAttoEventStream(
 					if (tracksHeights) {
 						const address = String(output.address);
 						const height = BigInt(String(output.height));
+						if (height < fromHeight || height > toHeight) return;
 						const lastHeight = lastHeights.get(address);
 						if (lastHeight !== undefined && height <= lastHeight) return;
 						emitAtHeight(output);
 						lastHeights.set(address, height);
+						if (height === toHeight && complete()) controller.abort();
 					} else {
 						onEvent(output);
 					}
