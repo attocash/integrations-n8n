@@ -376,7 +376,9 @@ function parseAddresses(value: unknown, fieldName: string): AttoAddress[] {
 		.filter(Boolean)
 		.map((address) => parseAddress(address));
 	if (result.length === 0) throw new Error(`${fieldName} is required`);
-	return result;
+	// The node opens a separate history stream for each requested range. Canonicalize
+	// aliases so duplicates cannot consume the finite result limit before other accounts.
+	return [...new Map(result.map((address) => [address.value, address])).values()];
 }
 
 async function derivedAddress(value: AttoCredentials): Promise<AttoAddress> {
