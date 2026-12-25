@@ -277,6 +277,7 @@ async function requestStream(
 	context: AttoContext,
 	value: AttoCredentials,
 	request: StreamRequest,
+	project?: (row: IDataObject) => IDataObject | undefined,
 ): Promise<IDataObject[]> {
 	const controller = new AbortController();
 	const options: IHttpRequestOptions = {
@@ -293,6 +294,16 @@ async function requestStream(
 		...(request.body ? { body: stringifyAttoJson(request.body) } : {}),
 	};
 	const items: IDataObject[] = [];
+	let processingRow = false;
+	function append(line: string) {
+		if (!line.trim()) return;
+		// Leave this set on failure: a validation error can quote a row value like "TIMEOUT".
+		processingRow = true;
+		const parsed = parseAttoJson(line) as IDataObject;
+		const item = project ? project(parsed) : parsed;
+		if (item !== undefined) items.push(item);
+		processingRow = false;
+	}
 	let pending = '';
 	// The HTTP helper can return an open response body before its timeout expires.
 	const deadline = scheduleTimeout(() => controller.abort(), request.timeoutMs);
@@ -307,19 +318,17 @@ async function requestStream(
 			const lines = pending.split('\n');
 			pending = lines.pop() ?? '';
 			for (const line of lines) {
-				if (!line.trim()) continue;
-				const parsed = parseAttoJson(line) as IDataObject;
-				items.push(parsed);
+				append(line);
 				if (items.length >= request.maxItems) {
 					controller.abort();
 					return items;
 				}
 			}
 		}
-		if (pending.trim() && items.length < request.maxItems) items.push(parseAttoJson(pending) as IDataObject);
+		append(pending);
 		return items;
 	} catch (error) {
-		if (controller.signal.aborted || isExpectedStreamEnd(error)) return items;
+		if (!processingRow && (controller.signal.aborted || isExpectedStreamEnd(error))) return items;
 		throw apiError(context, error, `Atto API stream failed: ${request.method} /${request.path}`);
 	} finally {
 		deadline.abort();
@@ -425,22 +434,6 @@ function heightRange(parameters: AttoParameters): { fromHeight: string; toHeight
 	return { fromHeight, toHeight };
 }
 
-function heightQuery(parameters: AttoParameters): string {
-	const { fromHeight, toHeight } = heightRange(parameters);
-	return `fromHeight=${encodeURIComponent(fromHeight)}${toHeight ? `&toHeight=${encodeURIComponent(toHeight)}` : ''}`;
-}
-
-function heightSearch(addresses: AttoAddress[], parameters: AttoParameters): IDataObject {
-	const { fromHeight, toHeight } = heightRange(parameters);
-	return {
-		search: addresses.map((address) => ({
-			address: address.value,
-			fromHeight,
-			...(toHeight ? { toHeight } : {}),
-		})),
-	};
-}
-
 function receivableMinimumRaw(value: unknown, unit: unknown): string {
 	if (value == null || (typeof value === 'string' && !value.trim())) return '0';
 	return parseAmount(value, unit ?? 'RAW', 'Minimum Amount').toString();
@@ -459,80 +452,6 @@ async function receivableStreamRequest(
 		method: 'POST',
 		path: `accounts/receivables/stream?minAmount=${minimum}`,
 		body: { addresses: addresses.map((address) => address.value) },
-		maxItems: maxItems ?? limits.maxItems,
-		timeoutMs: timeoutMs ?? limits.timeoutMs,
-	};
-}
-
-async function transactionStreamRequest(
-	parameters: AttoParameters,
-	value: AttoCredentials,
-	maxItems?: number,
-	timeoutMs?: number,
-): Promise<StreamRequest> {
-	const mode = queryMode(parameters.queryMode);
-	const limits = streamLimits(parameters);
-	if (mode === 'hash') {
-		return {
-			method: 'GET',
-			path: `transactions/${parseHash(parameters.hash)}/stream`,
-			maxItems: maxItems ?? 1,
-			timeoutMs: timeoutMs ?? limits.timeoutMs,
-		};
-	}
-	const addresses = await addressesForQuery(parameters, value);
-	if (!addresses) {
-		return { method: 'GET', path: 'transactions/stream', maxItems: maxItems ?? limits.maxItems, timeoutMs: timeoutMs ?? limits.timeoutMs };
-	}
-	if (addresses.length === 1) {
-		return {
-			method: 'GET',
-			path: `accounts/${addresses[0].publicKey}/transactions/stream?${heightQuery(parameters)}`,
-			maxItems: maxItems ?? limits.maxItems,
-			timeoutMs: timeoutMs ?? limits.timeoutMs,
-		};
-	}
-	return {
-		method: 'POST',
-		path: 'accounts/transactions/stream',
-		body: heightSearch(addresses, parameters),
-		maxItems: maxItems ?? limits.maxItems,
-		timeoutMs: timeoutMs ?? limits.timeoutMs,
-	};
-}
-
-async function accountEntryStreamRequest(
-	parameters: AttoParameters,
-	value: AttoCredentials,
-	maxItems?: number,
-	timeoutMs?: number,
-): Promise<StreamRequest> {
-	const mode = queryMode(parameters.queryMode);
-	const limits = streamLimits(parameters);
-	if (mode === 'hash') {
-		return {
-			method: 'GET',
-			path: `accounts/entries/${parseHash(parameters.hash)}/stream`,
-			maxItems: maxItems ?? 1,
-			timeoutMs: timeoutMs ?? limits.timeoutMs,
-		};
-	}
-	const addresses = await addressesForQuery(parameters, value);
-	if (!addresses) {
-		return { method: 'GET', path: 'accounts/entries/stream', maxItems: maxItems ?? limits.maxItems, timeoutMs: timeoutMs ?? limits.timeoutMs };
-	}
-	if (addresses.length === 1) {
-		return {
-			method: 'GET',
-			path: `accounts/${addresses[0].publicKey}/entries/stream?${heightQuery(parameters)}`,
-			maxItems: maxItems ?? limits.maxItems,
-			timeoutMs: timeoutMs ?? limits.timeoutMs,
-		};
-	}
-	return {
-		method: 'POST',
-		path: 'accounts/entries/stream',
-		body: heightSearch(addresses, parameters),
 		maxItems: maxItems ?? limits.maxItems,
 		timeoutMs: timeoutMs ?? limits.timeoutMs,
 	};
@@ -672,18 +591,34 @@ export async function executeAttoOperation(
 	if (operation === 'getReceivables') {
 		return (await requestStream(execution, value, await receivableStreamRequest(parameters, value))).map((item) => receivableOutput(item));
 	}
-	if (operation === 'getTransactions') {
-		if (queryMode(parameters.queryMode) === 'hash') {
-			const hash = parseHash(parameters.hash);
-			const transaction = (await requestJson(execution, value, requireNodeUrl(value), 'GET', `transactions/${hash}`, {
-				timeoutMs: readTimeoutMs(parameters),
-			})) as IDataObject;
-			return [transactionOutput(transaction)];
-		}
-		return (await requestStream(execution, value, await transactionStreamRequest(parameters, value))).map((item) => transactionOutput(item));
+	if (operation === 'getTransactions' && queryMode(parameters.queryMode) === 'hash') {
+		const hash = parseHash(parameters.hash);
+		const transaction = (await requestJson(execution, value, requireNodeUrl(value), 'GET', `transactions/${hash}`, {
+			timeoutMs: readTimeoutMs(parameters),
+		})) as IDataObject;
+		return [transactionOutput(transaction)];
 	}
-	if (operation === 'getAccountEntries') {
-		return (await requestStream(execution, value, await accountEntryStreamRequest(parameters, value))).map((item) => accountEntryOutput(item));
+	if (operation === 'getTransactions' || operation === 'getAccountEntries') {
+		const event = operation === 'getTransactions' ? 'transaction' : 'accountEntry';
+		const limits = streamLimits(parameters);
+		const stream = await attoStreamRequest(event, parameters, credentialData);
+		const request = {
+			...attoHttpStreamRequest(stream),
+			maxItems: stream.route === 'hash' ? 1 : limits.maxItems,
+			timeoutMs: limits.timeoutMs,
+		};
+		const output = event === 'transaction' ? transactionOutput : accountEntryOutput;
+		if (stream.fromHeight === undefined) return requestStream(execution, value, request, output);
+
+		// A row outside the requested range must not consume a Max Items slot.
+		const from = BigInt(stream.fromHeight);
+		const to = stream.toHeight === undefined ? undefined : BigInt(stream.toHeight);
+		return requestStream(execution, value, request, (row) => {
+			const item = output(row);
+			const height = BigInt(String(item.height));
+			if (height < from || (to !== undefined && height > to)) return undefined;
+			return item;
+		});
 	}
 
 	const derived = await deriveAddressFromSecret(parameters, value);
