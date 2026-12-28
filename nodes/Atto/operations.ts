@@ -713,8 +713,6 @@ export async function executeAttoOperation(
 		return {
 			...transactionOutput(transaction, 'published'),
 			fromAddress: derived.value,
-			destinationAddress: destination.value,
-			amount: amountOutput(amount),
 		};
 	}
 	if (operation === 'receivePending') {
