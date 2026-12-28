@@ -382,8 +382,10 @@ test('converts every Commons stream model to the stable n8n output shape', () =>
 		fromAddress: addressFromPublicKey(PUBLIC_KEY).value,
 		amount: { raw: '18000000000000000000', atto: '18000000000' },
 	});
-	assert.deepEqual(Object.keys(transaction).sort(), ['address', 'hash', 'height']);
+	assert.deepEqual(Object.keys(transaction).sort(), ['address', 'amount', 'destinationAddress', 'hash', 'height']);
 	assert.equal(transaction.address, addressFromPublicKey(PUBLIC_KEY).value);
+	assert.equal(transaction.destinationAddress, addressFromPublicKey(THIRD_PUBLIC_KEY).value);
+	assert.deepEqual(transaction.amount, { raw: '1000000000', atto: '1' });
 	assert.equal(transaction.height, '2');
 	assert.deepEqual(accountEntry, {
 		hash: OTHER_HASH,

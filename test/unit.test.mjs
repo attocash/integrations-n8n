@@ -31,6 +31,7 @@ import {
 	parseAmount,
 	parseAttoJson,
 	streamEventOutput,
+	stringifyAttoJson,
 } from '../dist/nodes/Atto/protocol.js';
 
 test('derives the same mnemonic key and address as Atto Commons', async () => {
@@ -132,7 +133,7 @@ test('serializes every Atto block type with hashes matching Atto Commons', () =>
 	assert.deepEqual(exampleBlocks().map(blockHash), expectedHashes);
 });
 
-test('transaction lookups and trigger events expose the source Send only for Open and Receive', async () => {
+test('transaction lookups and trigger events expose payment details only for the relevant block type', async () => {
 	const [open, receive, send, change] = exampleBlocks();
 	// The source Send is not the previous transaction on the receiving account.
 	receive.sendHash = 'AB'.repeat(32);
@@ -144,6 +145,10 @@ test('transaction lookups and trigger events expose the source Send only for Ope
 			address: addressFromPublicKey(block.publicKey).value,
 			height: block.height ?? '1',
 			...(block.sendHash ? { sendHash: block.sendHash } : {}),
+			...(block.type === 'SEND' ? {
+				destinationAddress: addressFromPublicKey(send.receiverPublicKey).value,
+				amount: { raw: '1000000000', atto: '1' },
+			} : {}),
 		};
 		const context = { helpers: { httpRequest: async () => JSON.stringify(transaction) } };
 		const result = await executeAttoOperation(context, 'getTransactions', {
@@ -152,6 +157,27 @@ test('transaction lookups and trigger events expose the source Send only for Ope
 		assert.deepEqual(result, [expected]);
 		assert.deepEqual(streamEventOutput('transaction', transaction), expected);
 	}
+});
+
+test('a transaction stream preserves the exact Send amount and destination for each row', async () => {
+	const [, , send] = exampleBlocks();
+	send.balance = '9007199254740994';
+	const second = {
+		...send, height: '3', previous: blockHash(send), receiverPublicKey: '22'.repeat(32),
+		amount: '9007199254740993', balance: '1',
+	};
+	const lines = [send, second].map((block) =>
+		stringifyAttoJson({ block, signature: '00'.repeat(64), work: '00'.repeat(8) }),
+	);
+	const context = { helpers: { httpRequest: async () => Readable.from([lines.join('\n')]) } };
+	const rows = await executeAttoOperation(context, 'getTransactions', {
+		queryMode: 'all', maxItems: 2,
+	}, { nodeUrl: 'http://localhost' });
+	assert.deepEqual(rows.map((row) => row.destinationAddress), [
+		addressFromPublicKey(send.receiverPublicKey).value,
+		addressFromPublicKey(second.receiverPublicKey).value,
+	]);
+	assert.deepEqual(rows[1].amount, { raw: '9007199254740993', atto: '9007199.254740993' });
 });
 
 test('preserves protocol-sized integers while parsing API JSON', () => {
