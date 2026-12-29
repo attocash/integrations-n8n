@@ -32,6 +32,8 @@ To match a credit to a particular Send, compare the full Send hash with `sendHas
 
 Use **Account Entry > Get** to fetch an account entry by hash or collect a bounded account-entry stream for the credentials-derived address, manual addresses, or all account entries.
 
+Both **Account Entry > Get** and **Atto Trigger** account entry events include `timestamp`, the entry's UTC time as an ISO 8601 string. To group by UTC day, use `{{ $json.timestamp.slice(0, 10) }}` as the group key. For `2026-12-24T23:59:59.999Z` this returns `2026-12-24` even if the workflow replays the entry on December 25.
+
 ## Transaction: Send
 
 Use **Transaction > Send** with:

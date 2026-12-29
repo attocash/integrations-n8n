@@ -376,6 +376,28 @@ const streamEntry = {
 	previousBalance: '0', balance: '100', timestamp: 1705517157478,
 };
 
+test('account entry reads preserve UTC entry times across midnight', async () => {
+	const midnight = Date.UTC(2026, 11, 25);
+	const entries = [
+		{ ...streamEntry, timestamp: midnight - 1 },
+		{ ...streamEntry, hash: 'CD'.repeat(32), height: '2', blockType: 'RECEIVE',
+			previousBalance: '100', balance: '200', timestamp: midnight },
+	];
+	const context = {
+		helpers: {
+			httpRequest: async function* () {
+				yield entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n';
+			},
+		},
+	};
+	const result = await executeAttoOperation(context, 'getAccountEntries', {
+		queryMode: 'all', maxItems: 2,
+	}, { nodeUrl: 'http://localhost' });
+	assert.deepEqual(result.map((item) => item.timestamp), [
+		'2026-12-24T23:59:59.999Z', '2026-12-25T00:00:00Z',
+	]);
+});
+
 test('a reset during a finite read is not an empty or partial success', async (t) => {
 	for (const queryMode of ['hash', 'all']) {
 		await t.test(queryMode, async () => {

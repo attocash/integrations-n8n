@@ -368,6 +368,7 @@ export function accountEntryOutput(entry: IDataObject): IDataObject {
 		subjectAddress: model.subjectAddress.value,
 		height: model.height.toString(),
 		blockType: model.blockType.name,
+		timestamp: model.timestamp.toString(),
 		previousBalance: amountOutput(model.previousBalance),
 		balance: amountOutput(model.balance),
 	};
