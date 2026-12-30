@@ -71,6 +71,7 @@ export type AttoHttpStreamRequest = {
 	body?: IDataObject;
 };
 
+export const DEFAULT_ACCOUNT_TIMEOUT_MS = 3000;
 const DEFAULT_STREAM_TIMEOUT_MS = 5000;
 const MAX_READ_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_PUBLISH_TIMEOUT_MS = 60000;
@@ -421,7 +422,11 @@ function streamLimits(parameters: AttoParameters): { maxItems: number; timeoutMs
 }
 
 function readTimeoutMs(parameters: AttoParameters): number {
-	const timeoutMs = positiveInteger(parameters.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS, 'Timeout');
+	return checkedReadTimeoutMs(parameters.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS);
+}
+
+function checkedReadTimeoutMs(value: unknown): number {
+	const timeoutMs = positiveInteger(value, 'Timeout');
 	// Node schedules values above this limit as a 1ms timer.
 	if (timeoutMs > MAX_READ_TIMEOUT_MS) {
 		throw new Error(`Timeout must be at most ${MAX_READ_TIMEOUT_MS} milliseconds`);
@@ -555,11 +560,12 @@ async function accountByAddress(
 	context: AttoContext,
 	value: AttoCredentials,
 	address: AttoAddress,
+	timeoutMs = DEFAULT_ACCOUNT_TIMEOUT_MS,
 ): Promise<AttoAccountModel | undefined> {
 	const path = `accounts/${address.publicKey}`;
 	const account = await requestJson(context, value, requireNodeUrl(value), 'GET', path, {
 		allowNotFound: true,
-		timeoutMs: 3000,
+		timeoutMs,
 	});
 	if (account === undefined) return undefined;
 	if (account === null || typeof account !== 'object' || Array.isArray(account)) {
@@ -679,7 +685,8 @@ export async function executeAttoOperation(
 	const execution = contextRequired(context);
 	if (operation === 'getAccount') {
 		const address = parseAddress(parameters.address ?? parameters.lookupAddress);
-		const account = await accountByAddress(execution, value, address);
+		const timeoutMs = checkedReadTimeoutMs(parameters.accountTimeoutMs ?? DEFAULT_ACCOUNT_TIMEOUT_MS);
+		const account = await accountByAddress(execution, value, address, timeoutMs);
 		return account === undefined ? { found: false, address: address.value } : accountOutput(account);
 	}
 	if (operation === 'getReceivables') {

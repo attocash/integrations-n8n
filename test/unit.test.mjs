@@ -652,7 +652,8 @@ test('batch account lookups use the node URL resolved for each input item', asyn
 		getCredentials: async (_type, itemIndex = 0) => ({ nodeUrl: items[itemIndex].json.nodeUrl }),
 		continueOnFail: () => false,
 		helpers: {
-			httpRequest: async ({ url }) => {
+			httpRequest: async ({ url, timeout }) => {
+				assert.equal(timeout, 3000);
 				requests.push(url);
 				return { statusCode: 404, body: '' };
 			},
@@ -662,6 +663,42 @@ test('batch account lookups use the node URL resolved for each input item', asyn
 	const [output] = await node.execute.call(context);
 	assert.deepEqual(requests, items.map(({ json }) => `${json.nodeUrl}/accounts/${publicKey}`));
 	assert.deepEqual(output.map((item) => item.pairedItem), [{ item: 0 }, { item: 1 }]);
+});
+
+test('Account Get evaluates Timeout per input and rejects invalid values before a request', async () => {
+	const atto = new Atto();
+	const node = {
+		id: 'read', name: 'Atto', type: atto.description.name, typeVersion: 1, position: [0, 0],
+		parameters: {
+			resource: 'account', operation: 'getAccount', address: addressFromPublicKey('11'.repeat(32)).value,
+			accountTimeoutMs: '={{ $json.lookupMs ?? 3000 }}',
+		},
+	};
+	const workflow = new Workflow({
+		nodes: [node], connections: {}, active: false, nodeTypes: { getByNameAndVersion: () => atto },
+	});
+	const items = [undefined, 8500, 0, -1, 0.5, 2_147_483_648, 2_147_483_647].map((lookupMs) => ({ json: { lookupMs } }));
+	const timeouts = [];
+	const [output] = await atto.execute.call({
+		getInputData: () => items,
+		getNode: () => node,
+		getCredentials: async () => ({ nodeUrl: 'https://node.example' }),
+		getNodeParameter: (name, index, fallback) => workflow.expression.getParameterValue(
+			node.parameters[name] ?? fallback, null, 0, index, node.name, items, 'manual', {},
+		),
+		continueOnFail: () => true,
+		helpers: {
+			httpRequest: async ({ timeout }) => {
+				timeouts.push(timeout);
+				return { statusCode: 404, body: '' };
+			},
+		},
+	});
+
+	assert.deepEqual(timeouts, [3000, 8500, 2_147_483_647]);
+	assert.deepEqual(output.map((row) => row.pairedItem.item), items.map((_, index) => index));
+	for (const index of [0, 1, 6]) assert.equal(output[index].json.found, false);
+	for (const index of [2, 3, 4, 5]) assert.match(output[index].json.error, /Timeout/);
 });
 
 test('node wraps Commons validation failures with the failing item index', async () => {
