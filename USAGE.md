@@ -14,7 +14,7 @@ Credential testing only checks reachability with `GET /` against the configured 
 
 Use **Account > Get** with an Atto address and an **Atto API** credential containing `Node Base URL`.
 
-**Timeout** defaults to 3000 ms per account lookup. For a batch with different node latencies, set it with an expression such as `{{ $json.lookupMs ?? 3000 }}`. A timeout fails the lookup. Only an HTTP 404 returns `found: false`.
+**Timeout** defaults to 3000 ms per account lookup and covers the entire response, even if the server sends it in chunks. For a batch with different node latencies, set it with an expression such as `{{ $json.lookupMs ?? 3000 }}`. A timeout fails the lookup. Only an HTTP 404 returns `found: false`.
 
 Output includes whether the account was found plus balance, representative address, height, and frontier hash.
 

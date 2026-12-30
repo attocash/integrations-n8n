@@ -198,13 +198,20 @@ function responseBody(response: unknown, fullResponse: boolean): unknown {
 	return (response as { body: unknown }).body;
 }
 
+type RequestOptions = {
+	body?: IDataObject;
+	timeoutMs?: number;
+	abortSignal?: AbortSignal;
+	allowNotFound?: boolean;
+};
+
 async function requestText(
 	context: AttoContext,
 	value: AttoCredentials,
 	baseUrl: string,
 	method: 'GET' | 'POST',
 	path: string,
-	options: { body?: IDataObject; timeoutMs?: number; allowNotFound?: boolean } = {},
+	options: RequestOptions = {},
 ): Promise<string | undefined> {
 	const request: IHttpRequestOptions = {
 		url: `${baseUrl}/${path}`,
@@ -216,6 +223,7 @@ async function requestText(
 		encoding: 'text',
 		json: false,
 		timeout: options.timeoutMs ?? 10_000,
+		...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
 		returnFullResponse: options.allowNotFound,
 		ignoreHttpStatusErrors: options.allowNotFound,
 		...(options.body ? { body: stringifyAttoJson(options.body) } : {}),
@@ -241,7 +249,7 @@ async function requestJson(
 	baseUrl: string,
 	method: 'GET' | 'POST',
 	path: string,
-	options: { body?: IDataObject; timeoutMs?: number; allowNotFound?: boolean } = {},
+	options: RequestOptions = {},
 ): Promise<unknown | undefined> {
 	const body = await requestText(context, value, baseUrl, method, path, options);
 	// For a lookup that can return 404, only that status means absence. An
@@ -560,12 +568,13 @@ async function accountByAddress(
 	context: AttoContext,
 	value: AttoCredentials,
 	address: AttoAddress,
-	timeoutMs = DEFAULT_ACCOUNT_TIMEOUT_MS,
+	options?: Pick<RequestOptions, 'timeoutMs' | 'abortSignal'>,
 ): Promise<AttoAccountModel | undefined> {
 	const path = `accounts/${address.publicKey}`;
 	const account = await requestJson(context, value, requireNodeUrl(value), 'GET', path, {
 		allowNotFound: true,
-		timeoutMs,
+		timeoutMs: DEFAULT_ACCOUNT_TIMEOUT_MS,
+		...options,
 	});
 	if (account === undefined) return undefined;
 	if (account === null || typeof account !== 'object' || Array.isArray(account)) {
@@ -686,7 +695,11 @@ export async function executeAttoOperation(
 	if (operation === 'getAccount') {
 		const address = parseAddress(parameters.address ?? parameters.lookupAddress);
 		const timeoutMs = checkedReadTimeoutMs(parameters.accountTimeoutMs ?? DEFAULT_ACCOUNT_TIMEOUT_MS);
-		const account = await accountByAddress(execution, value, address, timeoutMs);
+		// The HTTP helper's inactivity timeout can restart when a chunk arrives.
+		const account = await accountByAddress(execution, value, address, {
+			timeoutMs,
+			abortSignal: AbortSignal.timeout(timeoutMs),
+		});
 		return account === undefined ? { found: false, address: address.value } : accountOutput(account);
 	}
 	if (operation === 'getReceivables') {

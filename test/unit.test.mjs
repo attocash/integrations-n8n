@@ -974,3 +974,34 @@ test('rejects malformed addresses and mnemonic input', async () => {
 	);
 	assert.equal(AttoAlgorithm.V1.name, 'V1');
 });
+
+test('Account Get aborts a response that stays active past the deadline', async () => {
+	const address = addressFromPublicKey('11'.repeat(32)).value;
+	const atto = new Atto();
+	const parameters = { resource: 'account', operation: 'getAccount', address };
+	const signals = [];
+	const [output] = await atto.execute.call({
+		getInputData: () => [{ json: {} }, { json: {} }],
+		getNode: () => ({ name: 'Atto', type: atto.description.name, typeVersion: 1, parameters }),
+		getNodeParameter: (name, index, fallback) => name === 'accountTimeoutMs' ? [50, 1000][index] : parameters[name] ?? fallback,
+		getCredentials: async () => ({ nodeUrl: 'https://node.example' }),
+		continueOnFail: () => true,
+		helpers: {
+			httpRequest: async ({ abortSignal }) => {
+				signals.push(abortSignal);
+				// Each chunk arrives before the inactivity timeout, but the full body takes longer.
+				if (signals.length === 1) {
+					for (let i = 0; i < 10; i++) await delay(20, undefined, { signal: abortSignal });
+				}
+				return { statusCode: 404, body: '' };
+			},
+		},
+	});
+
+	assert.match(output[0].json.error, /API request failed/);
+	assert.equal(output[0].pairedItem.item, 0);
+	assert.equal(signals[0].aborted, true);
+	assert.notEqual(signals[0], signals[1]);
+	assert.equal(signals[1].aborted, false);
+	assert.deepEqual(output[1], { json: { found: false, address }, pairedItem: { item: 1 } });
+});
