@@ -894,6 +894,46 @@ test('stream reads evaluate only the filters selected for each input item', asyn
 	}
 });
 
+test('hash lookups ignore Max Items while stream reads still evaluate it', async (t) => {
+	const block = exampleBlocks()[0];
+	for (const [resource, operation, hash, response] of [
+		['transaction', 'getTransactions', blockHash(block), { block, signature: '00'.repeat(64), work: '00'.repeat(8) }],
+		['accountEntry', 'getAccountEntries', streamEntry.hash, streamEntry],
+	]) {
+		await t.test(operation, async () => {
+			const atto = new Atto();
+			const node = {
+				id: 'read', name: 'Atto', type: atto.description.name, typeVersion: 1, position: [0, 0],
+				parameters: {
+					resource, operation, hash, queryMode: '={{ $json.mode }}',
+					maxItems: '={{ $("Missing").first().json.limit }}',
+				},
+			};
+			const workflow = new Workflow({
+				nodes: [node], connections: {}, active: false, nodeTypes: { getByNameAndVersion: () => atto },
+			});
+			const items = ['hash', 'all'].map((mode) => ({ json: { mode } }));
+			const [output] = await atto.execute.call({
+				getInputData: () => items,
+				getNode: () => node,
+				getCredentials: async () => ({ nodeUrl: 'https://node.example' }),
+				getNodeParameter: (name, index, fallback) => workflow.expression.getParameterValue(
+					node.parameters[name] ?? fallback, null, 0, index, node.name, items, 'manual', {},
+				),
+				continueOnFail: () => true,
+				helpers: {
+					httpRequest: async ({ url }) => url.endsWith('/stream')
+						? Readable.from([`${JSON.stringify(response)}\n`])
+						: JSON.stringify(response),
+				},
+			});
+			assert.equal(output[0].json.error, undefined);
+			assert.equal(output[0].json.hash, hash);
+			assert.match(output[1].json.error, /Referenced node doesn't exist/);
+		});
+	}
+});
+
 test('a credentials-based receivable lookup ignores the manual address expression', async () => {
 	const atto = new Atto();
 	const params = { resource: 'receivable', operation: 'getReceivables', addressSource: 'credentials' };

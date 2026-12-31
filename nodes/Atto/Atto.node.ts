@@ -39,10 +39,10 @@ const OPERATION_PARAMETER_NAMES: Record<AttoOperation, readonly AttoParameterNam
 	deriveAccount: SECRET_PARAMETER_NAMES,
 	getAccount: ['address'],
 	getReceivables: ['addressSource', 'minAmount', 'minAmountUnit', 'maxItems', 'timeoutMs'],
-	getTransactions: ['queryMode', 'maxItems', 'timeoutMs'],
+	getTransactions: ['queryMode', 'timeoutMs'],
 	sendTransaction: [...SECRET_PARAMETER_NAMES, 'destinationAddress', 'amount', 'amountUnit', 'timeoutMs'],
 	receivePending: [...SECRET_PARAMETER_NAMES, 'representativeAddress', 'timeoutMs'],
-	getAccountEntries: ['queryMode', 'maxItems', 'timeoutMs'],
+	getAccountEntries: ['queryMode', 'timeoutMs'],
 	changeRepresentative: [...SECRET_PARAMETER_NAMES, 'representativeAddress'],
 };
 
@@ -114,6 +114,7 @@ function operationParameters(context: IExecuteFunctions, operation: AttoOperatio
 	} else if (operation === 'getTransactions' || operation === 'getAccountEntries') {
 		const mode = queryMode(parameters.queryMode);
 		if (mode === 'hash') parameters.hash = read('hash');
+		else parameters.maxItems = read('maxItems');
 		if (mode === 'manual') parameters.addresses = read('addresses');
 		if (mode === 'manual' || mode === 'credentials') {
 			parameters.fromHeight = read('fromHeight');
