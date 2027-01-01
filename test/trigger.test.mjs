@@ -393,6 +393,7 @@ test('converts every Commons stream model to the stable n8n output shape', () =>
 		subjectAddress: addressFromPublicKey(THIRD_PUBLIC_KEY).value,
 		height: '1',
 		blockType: 'RECEIVE',
+		timestamp: new Date(ACCOUNT_ENTRY.timestamp).toISOString(),
 		previousBalance: { raw: '0', atto: '0' },
 		balance: { raw: '100', atto: '0.0000001' },
 	});
