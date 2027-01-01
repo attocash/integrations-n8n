@@ -616,6 +616,94 @@ test('duplicate aliases cannot exhaust an account-entry read before the next acc
 	assert.deepEqual(rows.map(({ address }) => address), [first.value, second.value]);
 });
 
+test('aliases and out-of-range rows cannot crowd the second address out of a transaction read', async () => {
+	const [, , send] = exampleBlocks();
+	const first = addressFromPublicKey(send.publicKey);
+	const second = addressFromPublicKey('22'.repeat(32));
+	const destination = '33'.repeat(32);
+	const context = { helpers: { httpRequest: async ({ body }) => {
+		const blocks = JSON.parse(body).search.map(({ address }) => ({
+			...send, height: '3', publicKey: parseAddress(address).publicKey,
+			...(address === second.value ? { receiverPublicKey: destination, amount: '9007199254740993' } : {}),
+		}));
+		const lines = [send, ...blocks].map((block) =>
+			stringifyAttoJson({ block, signature: '00'.repeat(64), work: '00'.repeat(8) }),
+		);
+		return Readable.from([lines.join('\n')]);
+	} } };
+	const rows = await executeAttoOperation(context, 'getTransactions', {
+		queryMode: 'manual', addresses: [first.value, first.path.toUpperCase(), second.value],
+		fromHeight: '3', toHeight: '3', maxItems: 2,
+	}, { nodeUrl: 'http://localhost' });
+	assert.deepEqual(rows.map((row) => row.height), ['3', '3']);
+	assert.deepEqual(rows.map((row) => row.destinationAddress), [
+		addressFromPublicKey(send.receiverPublicKey).value, addressFromPublicKey(destination).value,
+	]);
+	assert.equal(rows[1].amount.raw, '9007199254740993');
+});
+
+test('finite entry reads apply Max Items after filtering heights across addresses', async () => {
+	const first = '11'.repeat(32);
+	const second = '22'.repeat(32);
+	const entry = (publicKey, height) => JSON.stringify({
+		hash: 'AB'.repeat(32), algorithm: 'V1', publicKey, height,
+		blockType: 'RECEIVE', subjectAlgorithm: 'V1', subjectPublicKey: '33'.repeat(32),
+		previousBalance: '0', balance: '100', timestamp: 1705517157478,
+	});
+	const addresses = [first, second].map((key) => addressFromPublicKey(key).value);
+	const lines = [entry(first, '1'), entry(first, '2'), entry(first, '4'), entry(second, '3')];
+	for (const last of ['', '\n']) {
+		const context = { helpers: { httpRequest: async () => Readable.from([lines.join('\n') + last]) } };
+		const result = await executeAttoOperation(context, 'getAccountEntries', {
+			queryMode: 'manual', addresses, fromHeight: '2', toHeight: '3', maxItems: 2,
+		}, { nodeUrl: 'http://localhost' });
+		assert.deepEqual(result.map(({ address, height }) => [address, height]), [[addresses[0], '2'], [addresses[1], '3']]);
+	}
+});
+
+test('finite reads reject invalid rows even when the block type sounds like a timeout', async () => {
+	const publicKey = '11'.repeat(32);
+	const entry = {
+		hash: 'AB'.repeat(32), algorithm: 'V1', publicKey, height: '2',
+		blockType: 'RECEIVE', subjectAlgorithm: 'V1', subjectPublicKey: '33'.repeat(32),
+		previousBalance: '0', balance: '100', timestamp: 1705517157478,
+	};
+	const invalid = JSON.stringify({ ...entry, height: '3', blockType: 'TIMEOUT' });
+	for (const last of ['', '\n']) {
+		const context = {
+			getNode: () => ({ name: 'Atto', type: 'atto', typeVersion: 1, parameters: {} }),
+			helpers: { httpRequest: async () => Readable.from([JSON.stringify(entry) + '\n', invalid + last]) },
+		};
+		await assert.rejects(executeAttoOperation(context, 'getAccountEntries', {
+			queryMode: 'manual', addresses: addressFromPublicKey(publicKey).value,
+			fromHeight: '2', toHeight: '3', maxItems: 2,
+		}, { nodeUrl: 'http://localhost' }), /Atto API stream failed/);
+	}
+});
+
+test('finite transaction reads filter the final line without LF using exact heights', async () => {
+	const hash = 'AB'.repeat(32);
+	const publicKey = '11'.repeat(32);
+	const transaction = {
+		block: {
+			type: 'SEND', network: 'LOCAL', version: 0, algorithm: 'V1', publicKey,
+			height: '2', balance: '900', timestamp: 1705517157478, previous: hash,
+			receiverAlgorithm: 'V1', receiverPublicKey: '22'.repeat(32), amount: '100',
+		},
+		signature: '00'.repeat(64),
+		work: '00'.repeat(8),
+	};
+	const height = '9007199254740992';
+	const body = [height, '9007199254740993'].map((value) => JSON.stringify({
+		...transaction, block: { ...transaction.block, height: value },
+	})).join('\n');
+	const context = { helpers: { httpRequest: async () => Readable.from([body]) } };
+	const result = await executeAttoOperation(context, 'getTransactions', {
+		queryMode: 'manual', addresses: addressFromPublicKey(publicKey).value, toHeight: height,
+	}, { nodeUrl: 'http://localhost' });
+	assert.deepEqual(result.map((item) => item.height), [height]);
+});
+
 test('preserves zero-padded exact height values in reads and triggers', async () => {
 	const address = addressFromPublicKey('11'.repeat(32)).value;
 	const otherAddress = addressFromPublicKey('22'.repeat(32)).value;
