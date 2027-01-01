@@ -26,6 +26,8 @@ Use **Receivable > Get** to collect receivable entries for the credentials-deriv
 
 Use **Transaction > Get** to fetch a transaction by hash or collect a bounded transaction stream for the credentials-derived address, manual addresses, or all transactions.
 
+For a Send, **Transaction > Get** and **Atto Trigger** transaction events return the sender in `address`, the recipient in `destinationAddress`, and the amount in `amount.raw` and `amount.atto`. Both amounts are strings. Compare the recipient and exact raw amount before matching a Send to an expected payment. A Send alone does not show that the recipient has received the funds.
+
 To match a credit to a particular Send, compare the full Send hash with `sendHash` on the receiving account's Open or Receive. `hash` identifies the Open or Receive itself. Two payments from the same sender for the same amount can have different Send hashes.
 
 **Transaction > Get** and **Atto Trigger** transaction events return `sendHash` only for Open and Receive blocks. The genesis Open has an all-zero `sendHash`, not a payment. Query Mode **Hash** still looks up a transaction by its own `hash`.

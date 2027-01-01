@@ -13,6 +13,7 @@ import {
 	AttoPublicKey,
 	AttoReceivable as CommonsReceivable,
 	AttoReceiveBlock,
+	AttoSendBlock,
 	AttoTransaction as CommonsTransaction,
 	AttoUnit,
 	AttoWork,
@@ -354,6 +355,9 @@ export function transactionOutput(
 		hash: model.hash.toString(),
 		...(block instanceof AttoOpenBlock || block instanceof AttoReceiveBlock
 			? { sendHash: block.sendHash.toString() }
+			: {}),
+		...(block instanceof AttoSendBlock
+			? { destinationAddress: block.receiverAddress.value, amount: amountOutput(block.amount) }
 			: {}),
 		address: model.address.value,
 		height: model.height.toString(),
