@@ -7,7 +7,14 @@ import {
 	type INodeType,
 	type INodeTypeDescription,
 } from 'n8n-workflow';
-import { addressSource, executeAttoOperation, queryMode, type AttoOperation, type AttoParameters } from './operations';
+import {
+	addressSource,
+	DEFAULT_ACCOUNT_TIMEOUT_MS,
+	executeAttoOperation,
+	queryMode,
+	type AttoOperation,
+	type AttoParameters,
+} from './operations';
 
 type AttoParameterName =
 	| 'secretSource'
@@ -15,6 +22,7 @@ type AttoParameterName =
 	| 'walletSecret'
 	| 'keyIndex'
 	| 'address'
+	| 'accountTimeoutMs'
 	| 'addressSource'
 	| 'addresses'
 	| 'queryMode'
@@ -37,7 +45,7 @@ const SECRET_PARAMETER_NAMES = ['secretSource', 'walletSecretType', 'walletSecre
 const OPERATION_PARAMETER_NAMES: Record<AttoOperation, readonly AttoParameterName[]> = {
 	deriveAddress: SECRET_PARAMETER_NAMES,
 	deriveAccount: SECRET_PARAMETER_NAMES,
-	getAccount: ['address'],
+	getAccount: ['address', 'accountTimeoutMs'],
 	getReceivables: ['addressSource', 'minAmount', 'minAmountUnit', 'maxItems', 'timeoutMs'],
 	getTransactions: ['queryMode', 'maxItems', 'timeoutMs'],
 	sendTransaction: [...SECRET_PARAMETER_NAMES, 'destinationAddress', 'amount', 'amountUnit', 'timeoutMs'],
@@ -71,6 +79,7 @@ const DEFAULT_PARAMETER_VALUES: Record<AttoParameterName, string | number | bool
 	walletSecret: '',
 	keyIndex: 0,
 	address: '',
+	accountTimeoutMs: DEFAULT_ACCOUNT_TIMEOUT_MS,
 	addressSource: 'credentials',
 	addresses: '',
 	queryMode: 'credentials',
@@ -623,6 +632,22 @@ export class Atto implements INodeType {
 					},
 				},
 				description: 'Maximum number of stream items to collect before returning',
+			},
+			{
+				displayName: 'Timeout',
+				name: 'accountTimeoutMs',
+				type: 'number',
+				default: DEFAULT_ACCOUNT_TIMEOUT_MS,
+				typeOptions: {
+					minValue: 1,
+					numberPrecision: 0,
+				},
+				displayOptions: {
+					show: {
+						operation: ['getAccount'],
+					},
+				},
+				description: 'Maximum time in milliseconds to wait for the account lookup',
 			},
 			{
 				displayName: 'Timeout',

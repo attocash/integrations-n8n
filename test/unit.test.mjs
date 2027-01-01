@@ -734,7 +734,8 @@ test('batch account lookups use the node URL resolved for each input item', asyn
 		getCredentials: async (_type, itemIndex = 0) => ({ nodeUrl: items[itemIndex].json.nodeUrl }),
 		continueOnFail: () => false,
 		helpers: {
-			httpRequest: async ({ url }) => {
+			httpRequest: async ({ url, timeout }) => {
+				assert.equal(timeout, 3000);
 				requests.push(url);
 				return { statusCode: 404, body: '' };
 			},
@@ -744,6 +745,42 @@ test('batch account lookups use the node URL resolved for each input item', asyn
 	const [output] = await node.execute.call(context);
 	assert.deepEqual(requests, items.map(({ json }) => `${json.nodeUrl}/accounts/${publicKey}`));
 	assert.deepEqual(output.map((item) => item.pairedItem), [{ item: 0 }, { item: 1 }]);
+});
+
+test('Account Get evaluates Timeout per input and rejects invalid values before a request', async () => {
+	const atto = new Atto();
+	const node = {
+		id: 'read', name: 'Atto', type: atto.description.name, typeVersion: 1, position: [0, 0],
+		parameters: {
+			resource: 'account', operation: 'getAccount', address: addressFromPublicKey('11'.repeat(32)).value,
+			accountTimeoutMs: '={{ $json.lookupMs ?? 3000 }}',
+		},
+	};
+	const workflow = new Workflow({
+		nodes: [node], connections: {}, active: false, nodeTypes: { getByNameAndVersion: () => atto },
+	});
+	const items = [undefined, 8500, 0, -1, 0.5, 2_147_483_648, 2_147_483_647].map((lookupMs) => ({ json: { lookupMs } }));
+	const timeouts = [];
+	const [output] = await atto.execute.call({
+		getInputData: () => items,
+		getNode: () => node,
+		getCredentials: async () => ({ nodeUrl: 'https://node.example' }),
+		getNodeParameter: (name, index, fallback) => workflow.expression.getParameterValue(
+			node.parameters[name] ?? fallback, null, 0, index, node.name, items, 'manual', {},
+		),
+		continueOnFail: () => true,
+		helpers: {
+			httpRequest: async ({ timeout }) => {
+				timeouts.push(timeout);
+				return { statusCode: 404, body: '' };
+			},
+		},
+	});
+
+	assert.deepEqual(timeouts, [3000, 8500, 2_147_483_647]);
+	assert.deepEqual(output.map((row) => row.pairedItem.item), items.map((_, index) => index));
+	for (const index of [0, 1, 6]) assert.equal(output[index].json.found, false);
+	for (const index of [2, 3, 4, 5]) assert.match(output[index].json.error, /Timeout/);
 });
 
 test('node wraps Commons validation failures with the failing item index', async () => {
@@ -1018,4 +1055,35 @@ test('rejects malformed addresses and mnemonic input', async () => {
 		/24 words/,
 	);
 	assert.equal(AttoAlgorithm.V1.name, 'V1');
+});
+
+test('Account Get aborts a response that stays active past the deadline', async () => {
+	const address = addressFromPublicKey('11'.repeat(32)).value;
+	const atto = new Atto();
+	const parameters = { resource: 'account', operation: 'getAccount', address };
+	const signals = [];
+	const [output] = await atto.execute.call({
+		getInputData: () => [{ json: {} }, { json: {} }],
+		getNode: () => ({ name: 'Atto', type: atto.description.name, typeVersion: 1, parameters }),
+		getNodeParameter: (name, index, fallback) => name === 'accountTimeoutMs' ? [50, 1000][index] : parameters[name] ?? fallback,
+		getCredentials: async () => ({ nodeUrl: 'https://node.example' }),
+		continueOnFail: () => true,
+		helpers: {
+			httpRequest: async ({ abortSignal }) => {
+				signals.push(abortSignal);
+				// Each chunk arrives before the inactivity timeout, but the full body takes longer.
+				if (signals.length === 1) {
+					for (let i = 0; i < 10; i++) await delay(20, undefined, { signal: abortSignal });
+				}
+				return { statusCode: 404, body: '' };
+			},
+		},
+	});
+
+	assert.match(output[0].json.error, /API request failed/);
+	assert.equal(output[0].pairedItem.item, 0);
+	assert.equal(signals[0].aborted, true);
+	assert.notEqual(signals[0], signals[1]);
+	assert.equal(signals[1].aborted, false);
+	assert.deepEqual(output[1], { json: { found: false, address }, pairedItem: { item: 1 } });
 });

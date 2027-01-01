@@ -71,6 +71,7 @@ export type AttoHttpStreamRequest = {
 	body?: IDataObject;
 };
 
+export const DEFAULT_ACCOUNT_TIMEOUT_MS = 3000;
 const DEFAULT_STREAM_TIMEOUT_MS = 5000;
 const MAX_READ_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_PUBLISH_TIMEOUT_MS = 60000;
@@ -197,13 +198,20 @@ function responseBody(response: unknown, fullResponse: boolean): unknown {
 	return (response as { body: unknown }).body;
 }
 
+type RequestOptions = {
+	body?: IDataObject;
+	timeoutMs?: number;
+	abortSignal?: AbortSignal;
+	allowNotFound?: boolean;
+};
+
 async function requestText(
 	context: AttoContext,
 	value: AttoCredentials,
 	baseUrl: string,
 	method: 'GET' | 'POST',
 	path: string,
-	options: { body?: IDataObject; timeoutMs?: number; allowNotFound?: boolean } = {},
+	options: RequestOptions = {},
 ): Promise<string | undefined> {
 	const request: IHttpRequestOptions = {
 		url: `${baseUrl}/${path}`,
@@ -215,6 +223,7 @@ async function requestText(
 		encoding: 'text',
 		json: false,
 		timeout: options.timeoutMs ?? 10_000,
+		...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
 		returnFullResponse: options.allowNotFound,
 		ignoreHttpStatusErrors: options.allowNotFound,
 		...(options.body ? { body: stringifyAttoJson(options.body) } : {}),
@@ -240,7 +249,7 @@ async function requestJson(
 	baseUrl: string,
 	method: 'GET' | 'POST',
 	path: string,
-	options: { body?: IDataObject; timeoutMs?: number; allowNotFound?: boolean } = {},
+	options: RequestOptions = {},
 ): Promise<unknown | undefined> {
 	const body = await requestText(context, value, baseUrl, method, path, options);
 	// For a lookup that can return 404, only that status means absence. An
@@ -423,7 +432,11 @@ function streamLimits(parameters: AttoParameters): { maxItems: number; timeoutMs
 }
 
 function readTimeoutMs(parameters: AttoParameters): number {
-	const timeoutMs = positiveInteger(parameters.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS, 'Timeout');
+	return checkedReadTimeoutMs(parameters.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS);
+}
+
+function checkedReadTimeoutMs(value: unknown): number {
+	const timeoutMs = positiveInteger(value, 'Timeout');
 	// Node schedules values above this limit as a 1ms timer.
 	if (timeoutMs > MAX_READ_TIMEOUT_MS) {
 		throw new Error(`Timeout must be at most ${MAX_READ_TIMEOUT_MS} milliseconds`);
@@ -557,11 +570,13 @@ async function accountByAddress(
 	context: AttoContext,
 	value: AttoCredentials,
 	address: AttoAddress,
+	options?: Pick<RequestOptions, 'timeoutMs' | 'abortSignal'>,
 ): Promise<AttoAccountModel | undefined> {
 	const path = `accounts/${address.publicKey}`;
 	const account = await requestJson(context, value, requireNodeUrl(value), 'GET', path, {
 		allowNotFound: true,
-		timeoutMs: 3000,
+		timeoutMs: DEFAULT_ACCOUNT_TIMEOUT_MS,
+		...options,
 	});
 	if (account === undefined) return undefined;
 	if (account === null || typeof account !== 'object' || Array.isArray(account)) {
@@ -681,7 +696,12 @@ export async function executeAttoOperation(
 	const execution = contextRequired(context);
 	if (operation === 'getAccount') {
 		const address = parseAddress(parameters.address ?? parameters.lookupAddress);
-		const account = await accountByAddress(execution, value, address);
+		const timeoutMs = checkedReadTimeoutMs(parameters.accountTimeoutMs ?? DEFAULT_ACCOUNT_TIMEOUT_MS);
+		// The HTTP helper's inactivity timeout can restart when a chunk arrives.
+		const account = await accountByAddress(execution, value, address, {
+			timeoutMs,
+			abortSignal: AbortSignal.timeout(timeoutMs),
+		});
 		return account === undefined ? { found: false, address: address.value } : accountOutput(account);
 	}
 	if (operation === 'getReceivables') {
