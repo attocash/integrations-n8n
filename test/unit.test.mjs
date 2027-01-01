@@ -31,6 +31,7 @@ import {
 	parseAmount,
 	parseAttoJson,
 	streamEventOutput,
+	stringifyAttoJson,
 } from '../dist/nodes/Atto/protocol.js';
 
 test('derives the same mnemonic key and address as Atto Commons', async () => {
@@ -132,7 +133,7 @@ test('serializes every Atto block type with hashes matching Atto Commons', () =>
 	assert.deepEqual(exampleBlocks().map(blockHash), expectedHashes);
 });
 
-test('transaction lookups and trigger events expose the source Send only for Open and Receive', async () => {
+test('transaction lookups and trigger events expose payment details only for the relevant block type', async () => {
 	const [open, receive, send, change] = exampleBlocks();
 	// The source Send is not the previous transaction on the receiving account.
 	receive.sendHash = 'AB'.repeat(32);
@@ -144,6 +145,10 @@ test('transaction lookups and trigger events expose the source Send only for Ope
 			address: addressFromPublicKey(block.publicKey).value,
 			height: block.height ?? '1',
 			...(block.sendHash ? { sendHash: block.sendHash } : {}),
+			...(block.type === 'SEND' ? {
+				destinationAddress: addressFromPublicKey(send.receiverPublicKey).value,
+				amount: { raw: '1000000000', atto: '1' },
+			} : {}),
 		};
 		const context = { helpers: { httpRequest: async () => JSON.stringify(transaction) } };
 		const result = await executeAttoOperation(context, 'getTransactions', {
@@ -152,6 +157,27 @@ test('transaction lookups and trigger events expose the source Send only for Ope
 		assert.deepEqual(result, [expected]);
 		assert.deepEqual(streamEventOutput('transaction', transaction), expected);
 	}
+});
+
+test('a transaction stream preserves the exact Send amount and destination for each row', async () => {
+	const [, , send] = exampleBlocks();
+	send.balance = '9007199254740994';
+	const second = {
+		...send, height: '3', previous: blockHash(send), receiverPublicKey: '22'.repeat(32),
+		amount: '9007199254740993', balance: '1',
+	};
+	const lines = [send, second].map((block) =>
+		stringifyAttoJson({ block, signature: '00'.repeat(64), work: '00'.repeat(8) }),
+	);
+	const context = { helpers: { httpRequest: async () => Readable.from([lines.join('\n')]) } };
+	const rows = await executeAttoOperation(context, 'getTransactions', {
+		queryMode: 'all', maxItems: 2,
+	}, { nodeUrl: 'http://localhost' });
+	assert.deepEqual(rows.map((row) => row.destinationAddress), [
+		addressFromPublicKey(send.receiverPublicKey).value,
+		addressFromPublicKey(second.receiverPublicKey).value,
+	]);
+	assert.deepEqual(rows[1].amount, { raw: '9007199254740993', atto: '9007199.254740993' });
 });
 
 test('preserves protocol-sized integers while parsing API JSON', () => {
@@ -554,6 +580,62 @@ test('preserves numeric height expressions and exact text heights in reads and t
 	assert.deepEqual(JSON.parse(requests[1].body), { search });
 	const trigger = await attoStreamRequest('accountEntry', multiAddress, credentials);
 	assert.deepEqual(attoHttpStreamRequest(trigger).body, { search });
+});
+
+test('manual stream address aliases use one canonical range per address', async () => {
+	const first = addressFromPublicKey('11'.repeat(32));
+	const second = addressFromPublicKey('22'.repeat(32));
+	const credentials = { nodeUrl: 'http://localhost' };
+	const aliases = `${first.value}, ${first.path.toUpperCase()}\n${second.value}\n${first.value.toUpperCase()}`;
+	const params = { queryMode: 'manual', addressSource: 'manual', addresses: aliases, fromHeight: '1', toHeight: '2', maxItems: 2 };
+	const expectedSearch = [first, second].map(({ value: address }) => ({ address, fromHeight: '1', toHeight: '2' }));
+	for (const [operation, event, endpoint] of [
+		['getTransactions', 'transaction', '/accounts/transactions/stream'],
+		['getAccountEntries', 'accountEntry', '/accounts/entries/stream'],
+	]) {
+		const requests = [];
+		const context = { helpers: { httpRequest: async (request) => {
+			requests.push(request);
+			return Readable.from([]);
+		} } };
+		await executeAttoOperation(context, operation, params, credentials);
+		assert.equal(requests.length, 1);
+		assert.equal(requests[0].method, 'POST');
+		assert.equal(new URL(requests[0].url).pathname, endpoint);
+		assert.deepEqual(JSON.parse(requests[0].body), { search: expectedSearch });
+		const request = attoHttpStreamRequest(await attoStreamRequest(event, params, credentials));
+		assert.equal(request.method, 'POST');
+		assert.deepEqual(request.body, { search: expectedSearch });
+		const single = attoHttpStreamRequest(await attoStreamRequest(event, {
+			...params, addresses: [first.value, first.path.toUpperCase(), first.value],
+		}, credentials));
+		assert.equal(single.method, 'GET');
+		assert.match(single.path, new RegExp(`^accounts/${first.publicKey}/`));
+	}
+	for (const event of ['account', 'receivable']) {
+		const request = attoHttpStreamRequest(await attoStreamRequest(event, params, credentials));
+		assert.deepEqual(request.body, { addresses: [first.value, second.value] });
+	}
+	await assert.rejects(() => attoStreamRequest('accountEntry', { ...params, addresses: `${first.value},invalid-address` }, credentials));
+});
+
+test('duplicate aliases cannot exhaust an account-entry read before the next account', async () => {
+	const first = addressFromPublicKey('11'.repeat(32));
+	const second = addressFromPublicKey('22'.repeat(32));
+	const entry = { algorithm: 'V1', height: '1', blockType: 'OPEN', subjectAlgorithm: 'V1', subjectPublicKey: '33'.repeat(32), previousBalance: '0', balance: '100', timestamp: 1705517157478 };
+	const context = { helpers: { httpRequest: async ({ body }) => {
+		// The upstream node creates one independent history stream per requested range.
+		// Model one row per range so duplicate ranges consume the finite result budget.
+		const rows = JSON.parse(body).search.map(({ address }) => {
+			const publicKey = parseAddress(address).publicKey;
+			return `${JSON.stringify({ ...entry, publicKey, hash: publicKey })}\n`;
+		});
+		return Readable.from(rows);
+	} } };
+	const rows = await executeAttoOperation(context, 'getAccountEntries', {
+		queryMode: 'manual', addresses: `${first.value}, ${first.path}\n${second.value}`, maxItems: 2, timeoutMs: 1000,
+	}, { nodeUrl: 'http://localhost' });
+	assert.deepEqual(rows.map(({ address }) => address), [first.value, second.value]);
 });
 
 test('preserves zero-padded exact height values in reads and triggers', async () => {

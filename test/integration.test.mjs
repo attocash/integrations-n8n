@@ -192,6 +192,9 @@ if (!hasRuntime && !requireIntegration) {
 
 		assert.equal(transactions.length, 1);
 		assert.equal(transactions[0].hash, send.hash);
+		assert.equal(transactions[0].destinationAddress, send.destinationAddress);
+		assert.deepEqual(transactions[0].amount, { raw: '1000000000', atto: '1' });
+		assert.deepEqual(transactions[0].amount, send.amount);
 
 		const accountEntries = await executeAttoOperation(
 			context,
